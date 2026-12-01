@@ -1,0 +1,567 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use sqlx::{FromRow, SqliteConnection};
+
+use crate::{
+    equipment::{
+        Equipment, EquipmentId, EquipmentImport, EquipmentImportAction, EquipmentImportApply,
+        EquipmentImportEntry, EquipmentImportPlan, EquipmentInput, PhotoDigest, hex_bytes,
+        photo_digest,
+    },
+    error::Error,
+    models::{Actor, Item, ItemId, Page},
+    store::{ItemRow, Store, check_limit, fingerprint, replay, save_replay},
+};
+
+macro_rules! equipment_select {
+    () => {
+        "SELECT e.id,e.details,e.revision,e.photo_sha256,e.catalog_owned,e.catalog_archived,
+          (SELECT json_group_array(t.item_id) FROM equipment_tasks t WHERE t.equipment_id=e.id) AS item_ids
+         FROM equipment e"
+    };
+}
+
+const EQUIPMENT_GET: &str = concat!(equipment_select!(), " WHERE e.id=?");
+const EQUIPMENT_PAGE: &str = concat!(equipment_select!(), " WHERE e.id>? ORDER BY e.id LIMIT ?");
+const EQUIPMENT_IMPORT_EXISTING: &str = concat!(
+    equipment_select!(),
+    " WHERE e.id IN (SELECT value FROM json_each(?))"
+);
+const TASK_EQUIPMENT: &str = concat!(
+    equipment_select!(),
+    " JOIN equipment_tasks link ON link.equipment_id=e.id
+      WHERE link.item_id=? AND link.equipment_id>? ORDER BY link.equipment_id LIMIT ?"
+);
+const EXISTING_TASK_IDS: &str = "SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?))";
+const EQUIPMENT_INSERT: &str =
+    "INSERT INTO equipment(id,details,revision,photo_sha256,catalog_owned) VALUES(?,?,1,?,?)";
+const EQUIPMENT_UPDATE: &str = "UPDATE equipment SET details=?,photo_sha256=?,catalog_archived=0,revision=revision+1 WHERE id=?";
+const EQUIPMENT_CATALOG_OMITTED: &str =
+    "SELECT id,revision FROM equipment WHERE catalog_owned=1 AND catalog_archived=0
+     AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id";
+const EQUIPMENT_ARCHIVE: &str =
+    "UPDATE equipment SET catalog_archived=1,revision=revision+1 WHERE id=?";
+const LINK_DELETE: &str = "DELETE FROM equipment_tasks WHERE equipment_id=?";
+const LINK_INSERT: &str =
+    "INSERT INTO equipment_tasks(equipment_id,item_id) SELECT ?,value FROM json_each(?)";
+const EQUIPMENT_TASKS: &str = concat!(
+    item_select!(),
+    " JOIN equipment_tasks t ON t.item_id=i.id WHERE t.equipment_id=? ORDER BY t.item_id"
+);
+const PHOTO_GET: &str = "SELECT p.sha256,p.bytes FROM equipment e JOIN equipment_photos p ON p.sha256=e.photo_sha256 WHERE e.id=?";
+const PHOTO_PRESENT: &str = "SELECT EXISTS(SELECT 1 FROM equipment_photos WHERE sha256=?)";
+const PHOTO_LINK: &str = "UPDATE equipment SET photo_sha256=?,revision=revision+1 WHERE id=?";
+const PHOTO_INSERT: &str =
+    "INSERT INTO equipment_photos(sha256,bytes) VALUES(?,?) ON CONFLICT(sha256) DO NOTHING";
+const PHOTO_FOUND: &str =
+    "SELECT sha256 FROM equipment_photos WHERE sha256 IN (SELECT value FROM json_each(?))";
+const EQUIPMENT_LINK_REVISION: &str = "UPDATE equipment SET revision=revision+1 WHERE id IN
+      (SELECT equipment_id FROM equipment_tasks WHERE item_id=?)";
+
+#[derive(FromRow)]
+struct EquipmentRow {
+    id: String,
+    details: String,
+    revision: i64,
+    photo_sha256: Option<String>,
+    catalog_owned: bool,
+    catalog_archived: bool,
+    item_ids: String,
+}
+
+impl TryFrom<EquipmentRow> for Equipment {
+    type Error = Error;
+
+    fn try_from(row: EquipmentRow) -> Result<Self, Error> {
+        let mut input = EquipmentInput {
+            id: EquipmentId::try_from(row.id).map_err(|_| Error::Corrupt)?,
+            details: serde_json::from_str(&row.details)?,
+            item_ids: serde_json::from_str(&row.item_ids)?,
+            photo_sha256: row
+                .photo_sha256
+                .map(PhotoDigest::try_from)
+                .transpose()
+                .map_err(|_| Error::Corrupt)?,
+        };
+        input.item_ids.sort_unstable();
+        Ok(Self {
+            input,
+            revision: row.revision,
+            catalog_owned: row.catalog_owned,
+            catalog_archived: row.catalog_archived,
+        })
+    }
+}
+
+impl Store {
+    pub async fn equipment_page(
+        &self,
+        after: Option<EquipmentId>,
+        limit: u32,
+    ) -> Result<Page<Equipment>, Error> {
+        check_limit(limit)?;
+        let rows: Vec<EquipmentRow> = sqlx::query_as(EQUIPMENT_PAGE)
+            .bind(after.as_ref().map_or("", AsRef::as_ref))
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        page(rows, limit)
+    }
+
+    pub async fn equipment(&self, id: &EquipmentId) -> Result<Equipment, Error> {
+        let mut connection = self.pool.acquire().await?;
+        get(&mut connection, id).await
+    }
+
+    pub async fn equipment_tasks(&self, id: &EquipmentId) -> Result<Page<Item>, Error> {
+        let mut transaction = self.pool.begin().await?;
+        get(&mut transaction, id).await?;
+        let rows: Vec<ItemRow> = sqlx::query_as(EQUIPMENT_TASKS)
+            .bind(id.as_ref())
+            .fetch_all(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(Page {
+            items: rows
+                .into_iter()
+                .map(Item::try_from)
+                .collect::<Result<_, _>>()?,
+            next_page: None,
+        })
+    }
+
+    pub async fn task_equipment(
+        &self,
+        item: &ItemId,
+        after: Option<EquipmentId>,
+        limit: u32,
+    ) -> Result<Page<Equipment>, Error> {
+        check_limit(limit)?;
+        let rows: Vec<EquipmentRow> = sqlx::query_as(TASK_EQUIPMENT)
+            .bind(item.as_ref())
+            .bind(after.as_ref().map_or("", AsRef::as_ref))
+            .bind(i64::from(limit) + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        page(rows, limit)
+    }
+
+    pub async fn create_equipment(
+        &self,
+        mut input: EquipmentInput,
+        actor: &Actor,
+        key: &str,
+    ) -> Result<Equipment, Error> {
+        input.validate()?;
+        let fingerprint = fingerprint("create_equipment", &input)?;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(record) = replay(&mut transaction, actor, key, &fingerprint).await? {
+            return Ok(record);
+        }
+        if get_optional(&mut transaction, &input.id).await?.is_some() {
+            return Err(Error::Conflict("this equipment ID already exists"));
+        }
+        validate_tasks(&mut transaction, &input.item_ids).await?;
+        validate_photo(&mut transaction, input.photo_sha256.as_ref()).await?;
+        insert(&mut transaction, &input, false).await?;
+        let current = get(&mut transaction, &input.id).await?;
+        save_replay(&mut transaction, actor, key, &fingerprint, &current).await?;
+        transaction.commit().await?;
+        Ok(current)
+    }
+
+    pub async fn update_equipment(
+        &self,
+        id: EquipmentId,
+        mut input: EquipmentInput,
+        revision: i64,
+    ) -> Result<Equipment, Error> {
+        input.validate()?;
+        if id != input.id {
+            return Err(Error::Invalid("equipment ID cannot change"));
+        }
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let current = get(&mut transaction, &id).await?;
+        if current.revision != revision {
+            return Err(Error::Precondition);
+        }
+        ensure_app_owned(&current)?;
+        if input == current.input {
+            return Ok(current);
+        }
+        validate_tasks(&mut transaction, &input.item_ids).await?;
+        if input.photo_sha256 != current.input.photo_sha256 {
+            validate_photo(&mut transaction, input.photo_sha256.as_ref()).await?;
+        }
+        update(
+            &mut transaction,
+            &input,
+            current.input.item_ids != input.item_ids,
+        )
+        .await?;
+        let current = get(&mut transaction, &id).await?;
+        transaction.commit().await?;
+        Ok(current)
+    }
+
+    pub async fn equipment_photo(&self, id: &EquipmentId) -> Result<(String, Vec<u8>), Error> {
+        sqlx::query_as(PHOTO_GET)
+            .bind(id.as_ref())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(Error::NotFound)
+    }
+
+    pub async fn set_equipment_photo(
+        &self,
+        id: EquipmentId,
+        revision: i64,
+        photo: Option<&[u8]>,
+    ) -> Result<Equipment, Error> {
+        let sha = photo.map(photo_digest).transpose()?;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let current = get(&mut transaction, &id).await?;
+        if current.revision != revision {
+            return Err(Error::Precondition);
+        }
+        ensure_app_owned(&current)?;
+        if current.input.photo_sha256 == sha {
+            return Ok(current);
+        }
+        if let (Some(sha), Some(bytes)) = (&sha, photo) {
+            insert_photo(&mut transaction, sha, bytes).await?;
+        }
+        sqlx::query(PHOTO_LINK)
+            .bind(sha.as_ref().map(AsRef::as_ref))
+            .bind(id.as_ref())
+            .execute(&mut *transaction)
+            .await?;
+        let current = get(&mut transaction, &id).await?;
+        transaction.commit().await?;
+        Ok(current)
+    }
+
+    pub async fn stage_equipment_photo(
+        &self,
+        sha: &PhotoDigest,
+        photo: &[u8],
+    ) -> Result<(), Error> {
+        if &photo_digest(photo)? != sha {
+            return Err(Error::Invalid(
+                "the equipment photo does not match its SHA-256",
+            ));
+        }
+        let mut connection = self.pool.acquire().await?;
+        insert_photo(&mut connection, sha, photo).await
+    }
+
+    pub async fn preview_equipment_import(
+        &self,
+        mut input: EquipmentImport,
+    ) -> Result<EquipmentImportPlan, Error> {
+        input.catalog.validate()?;
+        let mut transaction = self.pool.begin().await?;
+        let report = import_plan(&mut transaction, &input).await?;
+        transaction.commit().await?;
+        Ok(report)
+    }
+
+    pub async fn apply_equipment_import(
+        &self,
+        apply: EquipmentImportApply,
+        actor: &Actor,
+        key: &str,
+    ) -> Result<EquipmentImportPlan, Error> {
+        let mut input = apply.input;
+        input.catalog.validate()?;
+        let fingerprint = fingerprint("import_equipment", &(&input, &apply.preview_token))?;
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(report) = replay(&mut transaction, actor, key, &fingerprint).await? {
+            return Ok(report);
+        }
+        let report = import_plan(&mut transaction, &input).await?;
+        if !report.applicable || report.preview_token != apply.preview_token {
+            return Err(Error::Conflict(
+                "equipment import no longer matches an applicable preview",
+            ));
+        }
+        if !report.missing_photos.is_empty() {
+            return Err(Error::Conflict(
+                "catalog photos must be uploaded before applying",
+            ));
+        }
+        for (entry, item) in report.equipment.iter().zip(&input.catalog.equipment) {
+            match entry.action {
+                EquipmentImportAction::Create => insert(&mut transaction, item, true).await?,
+                EquipmentImportAction::Update => update(&mut transaction, item, true).await?,
+                _ => {}
+            }
+        }
+        for entry in report
+            .equipment
+            .iter()
+            .filter(|row| row.action == EquipmentImportAction::Archive)
+        {
+            sqlx::query(EQUIPMENT_ARCHIVE)
+                .bind(entry.id.as_ref())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        save_replay(&mut transaction, actor, key, &fingerprint, &report).await?;
+        transaction.commit().await?;
+        Ok(report)
+    }
+}
+
+pub(super) async fn revise_equipment_before_task_delete(
+    connection: &mut SqliteConnection,
+    id: &ItemId,
+) -> Result<(), Error> {
+    sqlx::query(EQUIPMENT_LINK_REVISION)
+        .bind(id.as_ref())
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+fn page(rows: Vec<EquipmentRow>, limit: u32) -> Result<Page<Equipment>, Error> {
+    let more = rows.len() > limit as usize;
+    let items: Vec<Equipment> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(Equipment::try_from)
+        .collect::<Result<_, _>>()?;
+    let next_page = items
+        .last()
+        .filter(|_| more)
+        .map(|item| item.input.id.as_ref().to_owned());
+    Ok(Page { items, next_page })
+}
+
+async fn get(connection: &mut SqliteConnection, id: &EquipmentId) -> Result<Equipment, Error> {
+    get_optional(connection, id).await?.ok_or(Error::NotFound)
+}
+
+async fn get_optional(
+    connection: &mut SqliteConnection,
+    id: &EquipmentId,
+) -> Result<Option<Equipment>, Error> {
+    let row: Option<EquipmentRow> = sqlx::query_as(EQUIPMENT_GET)
+        .bind(id.as_ref())
+        .fetch_optional(connection)
+        .await?;
+    row.map(Equipment::try_from).transpose()
+}
+
+fn ensure_app_owned(record: &Equipment) -> Result<(), Error> {
+    if record.catalog_owned {
+        Err(Error::Conflict(
+            "this item is managed by the equipment catalog",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+async fn insert(
+    connection: &mut SqliteConnection,
+    input: &EquipmentInput,
+    catalog_owned: bool,
+) -> Result<(), Error> {
+    sqlx::query(EQUIPMENT_INSERT)
+        .bind(input.id.as_ref())
+        .bind(serde_json::to_string(&input.details)?)
+        .bind(input.photo_sha256.as_ref().map(AsRef::as_ref))
+        .bind(catalog_owned)
+        .execute(&mut *connection)
+        .await?;
+    insert_links(connection, input).await
+}
+
+async fn update(
+    connection: &mut SqliteConnection,
+    input: &EquipmentInput,
+    update_links: bool,
+) -> Result<(), Error> {
+    sqlx::query(EQUIPMENT_UPDATE)
+        .bind(serde_json::to_string(&input.details)?)
+        .bind(input.photo_sha256.as_ref().map(AsRef::as_ref))
+        .bind(input.id.as_ref())
+        .execute(&mut *connection)
+        .await?;
+    if update_links {
+        sqlx::query(LINK_DELETE)
+            .bind(input.id.as_ref())
+            .execute(&mut *connection)
+            .await?;
+        insert_links(connection, input).await?;
+    }
+    Ok(())
+}
+
+async fn insert_photo(
+    connection: &mut SqliteConnection,
+    sha: &PhotoDigest,
+    bytes: &[u8],
+) -> Result<(), Error> {
+    sqlx::query(PHOTO_INSERT)
+        .bind(sha.as_ref())
+        .bind(bytes)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+async fn validate_photo(
+    connection: &mut SqliteConnection,
+    digest: Option<&PhotoDigest>,
+) -> Result<(), Error> {
+    if let Some(digest) = digest
+        && !sqlx::query_scalar::<_, bool>(PHOTO_PRESENT)
+            .bind(digest.as_ref())
+            .fetch_one(connection)
+            .await?
+    {
+        return Err(Error::Invalid("upload the equipment photo first"));
+    }
+    Ok(())
+}
+
+async fn insert_links(
+    connection: &mut SqliteConnection,
+    input: &EquipmentInput,
+) -> Result<(), Error> {
+    if !input.item_ids.is_empty() {
+        sqlx::query(LINK_INSERT)
+            .bind(input.id.as_ref())
+            .bind(serde_json::to_string(&input.item_ids)?)
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn task_ids(
+    connection: &mut SqliteConnection,
+    ids: &BTreeSet<&ItemId>,
+) -> Result<BTreeSet<String>, Error> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let found: Vec<String> = sqlx::query_scalar(EXISTING_TASK_IDS)
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(connection)
+        .await?;
+    Ok(found.into_iter().collect())
+}
+
+async fn validate_tasks(connection: &mut SqliteConnection, ids: &[ItemId]) -> Result<(), Error> {
+    let found = task_ids(connection, &ids.iter().collect()).await?;
+    if found.len() != ids.len() {
+        return Err(Error::Invalid("a linked maintenance task does not exist"));
+    }
+    Ok(())
+}
+
+async fn import_plan(
+    connection: &mut SqliteConnection,
+    input: &EquipmentImport,
+) -> Result<EquipmentImportPlan, Error> {
+    let ids: Vec<_> = input
+        .catalog
+        .equipment
+        .iter()
+        .map(|item| &item.id)
+        .collect();
+    let ids_json = serde_json::to_string(&ids)?;
+    let existing: Vec<EquipmentRow> = sqlx::query_as(EQUIPMENT_IMPORT_EXISTING)
+        .bind(&ids_json)
+        .fetch_all(&mut *connection)
+        .await?;
+    let existing = existing
+        .into_iter()
+        .map(|row| {
+            let item = Equipment::try_from(row)?;
+            Ok((item.input.id.clone(), item))
+        })
+        .collect::<Result<BTreeMap<_, _>, Error>>()?;
+    let tasks = input
+        .catalog
+        .equipment
+        .iter()
+        .flat_map(|item| &item.item_ids)
+        .collect();
+    let found = task_ids(connection, &tasks).await?;
+    let mut equipment: Vec<_> = input
+        .catalog
+        .equipment
+        .iter()
+        .map(|item| {
+            let missing_tasks: Vec<_> = item
+                .item_ids
+                .iter()
+                .filter(|id| !found.contains(id.as_ref()))
+                .cloned()
+                .collect();
+            let saved = existing.get(&item.id);
+            let action = match (saved, missing_tasks.is_empty()) {
+                (None, true) => EquipmentImportAction::Create,
+                (Some(saved), true)
+                    if saved.catalog_owned && !saved.catalog_archived && &saved.input == item =>
+                {
+                    EquipmentImportAction::Unchanged
+                }
+                (Some(saved), true) if saved.catalog_owned => EquipmentImportAction::Update,
+                _ => EquipmentImportAction::Conflict,
+            };
+            EquipmentImportEntry {
+                id: item.id.clone(),
+                action,
+                revision: saved.map(|record| record.revision),
+                missing_tasks,
+                app_owned_conflict: saved.is_some_and(|record| !record.catalog_owned),
+            }
+        })
+        .collect();
+    if input.archive_missing {
+        let omitted: Vec<(String, i64)> = sqlx::query_as(EQUIPMENT_CATALOG_OMITTED)
+            .bind(ids_json)
+            .fetch_all(&mut *connection)
+            .await?;
+        for (id, revision) in omitted {
+            equipment.push(EquipmentImportEntry {
+                id: EquipmentId::try_from(id).map_err(|_| Error::Corrupt)?,
+                action: EquipmentImportAction::Archive,
+                revision: Some(revision),
+                missing_tasks: Vec::new(),
+                app_owned_conflict: false,
+            });
+        }
+    }
+    let photo_ids: BTreeSet<_> = input
+        .catalog
+        .equipment
+        .iter()
+        .filter_map(|item| item.photo_sha256.as_ref())
+        .collect();
+    let found_photos: Vec<String> = sqlx::query_scalar(PHOTO_FOUND)
+        .bind(serde_json::to_string(&photo_ids)?)
+        .fetch_all(connection)
+        .await?;
+    let found_photos: BTreeSet<_> = found_photos.into_iter().collect();
+    let missing_photos = photo_ids
+        .into_iter()
+        .filter(|digest| !found_photos.contains(digest.as_ref()))
+        .cloned()
+        .collect();
+    // Blob staging does not change the reviewed equipment plan.
+    let preview_token = hex_bytes(&fingerprint("preview_equipment", &(input, &equipment))?);
+    Ok(EquipmentImportPlan {
+        applicable: equipment
+            .iter()
+            .all(|row| row.action != EquipmentImportAction::Conflict),
+        preview_token,
+        equipment,
+        missing_photos,
+    })
+}

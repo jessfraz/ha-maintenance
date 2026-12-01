@@ -134,3 +134,39 @@ Each command's `--help` lists its required arguments.
 Migration preview is read-only. Apply is a separate explicit command, never an
 automatic follow-up. Reorder records intent only: the service and CLI do not
 fetch vendor links or purchase anything.
+
+## Equipment catalog
+
+Use a private catalog such as the shape in
+[`config/equipment.example.json`](../config/equipment.example.json).
+An equipment record has a permanent lowercase ID and a name. Optional details
+include location, category, manufacturer, model, serial, and status (installed,
+owned, ordered, or retired). Mark resource links as `manual`, `reorder`,
+or `reference`. `item_ids` references existing maintenance tasks. The same
+equipment can link multiple tasks and one task can service multiple items.
+
+Prepare photos as PNG files no larger than 1024 pixels on either side or
+5 MiB. Name each `equipment-images/<sha256>.png` relative to the catalog and
+set `photo_sha256` on every item that uses it. Multiple items may share the
+same file.
+
+```sh
+ha-maintenance equipment validate --input equipment.json
+ha-maintenance equipment sync --input equipment.json --dry-run
+ha-maintenance equipment sync --input equipment.json
+ha-maintenance equipment list
+ha-maintenance equipment get example-air-cleaner
+```
+
+Validation is offline and verifies referenced photos by digest. Sync contacts
+the same authenticated transport as other commands. The dry run reports
+creates, updates, conflicts and missing photos without uploading or saving
+anything. Apply uploads only missing photos, applies the reviewed snapshot
+atomically, and reads back the resulting catalog. A change between preview
+and apply fails instead of overwriting newer state.
+
+Omissions leave the running catalog in place. Use `--archive-missing` only
+with the complete catalog to archive omitted catalog-owned records. Returning
+IDs are restored. App-created equipment stays editable in the app, and
+sync refuses its IDs. Catalog-managed records are edited in the source
+catalog. Neither path changes task definitions, due dates or history.

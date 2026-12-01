@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "home-maintenance"
-version = "0.10.16"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",

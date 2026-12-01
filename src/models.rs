@@ -288,7 +288,7 @@ impl Definition {
             .collect()
     }
 }
-fn text(value: &str, maximum: usize) -> Result<(), Error> {
+pub(crate) fn text(value: &str, maximum: usize) -> Result<(), Error> {
     if value.trim().is_empty()
         || value.len() > maximum
         || value
@@ -301,7 +301,7 @@ fn text(value: &str, maximum: usize) -> Result<(), Error> {
     }
     Ok(())
 }
-fn url(value: &str) -> Result<(), Error> {
+pub(crate) fn url(value: &str) -> Result<(), Error> {
     let parsed = reqwest::Url::parse(value)
         .map_err(|_| Error::Invalid("links must be absolute HTTP or HTTPS URLs"))?;
     if value.len() > 2048

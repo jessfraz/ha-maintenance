@@ -8,6 +8,11 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use home_maintenance::{
     api::System,
+    equipment::{
+        Equipment, EquipmentCatalog, EquipmentId, EquipmentImport, EquipmentImportAction,
+        EquipmentImportApply, EquipmentImportPlan, EquipmentInput, MAX_PHOTO_BYTES, PhotoDigest,
+        photo_digest,
+    },
     home_assistant::{RegistryCatalog, RegistryReport},
     installation::{InstallationReport, PresenceReport},
     models::{
@@ -111,6 +116,8 @@ enum Command {
     Migrations(Migrations),
     #[command(subcommand)]
     Reorders(Reorders),
+    #[command(subcommand)]
+    Equipment(EquipmentCommand),
 }
 
 impl Command {
@@ -125,6 +132,7 @@ impl Command {
                 | Self::Registry
                 | Self::Items(_)
                 | Self::Reorders(_)
+                | Self::Equipment(_)
         )
     }
 }
@@ -326,6 +334,54 @@ enum Reorders {
         input: Input,
     },
 }
+#[derive(Subcommand)]
+enum EquipmentCommand {
+    List(PageArgs),
+    Get {
+        #[arg(value_parser = parse_equipment_id)]
+        id: EquipmentId,
+    },
+    Create {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        key: Key,
+    },
+    Update {
+        #[arg(value_parser = parse_equipment_id)]
+        id: EquipmentId,
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        revision: Revision,
+    },
+    /// Validate the private JSON catalog and adjacent photos without connecting.
+    Validate {
+        #[arg(long)]
+        input: PathBuf,
+    },
+    /// Preview changes and apply that exact plan, then verify the saved catalog.
+    Sync {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        archive_missing: bool,
+    },
+    /// Save a prepared PNG (at most 1024 pixels per edge and 5 MiB).
+    PhotoPut {
+        #[arg(value_parser = parse_equipment_id)]
+        id: EquipmentId,
+        #[arg(long)]
+        file: PathBuf,
+        #[command(flatten)]
+        revision: Revision,
+    },
+}
+fn parse_equipment_id(value: &str) -> Result<EquipmentId, &'static str> {
+    EquipmentId::try_from(value.to_owned())
+}
 #[derive(Clone, Copy, ValueEnum)]
 enum Status {
     Pending,
@@ -476,6 +532,13 @@ fn body<T: DeserializeOwned + Serialize>(
 }
 
 async fn send<T: DeserializeOwned + Serialize>(request: RequestBuilder) -> Result<(), Failure> {
+    let output = read_response::<T>(request).await?;
+    write_json(std::io::stdout().lock(), &output)
+}
+
+async fn read_response<T: DeserializeOwned>(
+    request: RequestBuilder,
+) -> Result<Output<Option<T>>, Failure> {
     let mut response = request
         .send()
         .await
@@ -527,14 +590,11 @@ async fn send<T: DeserializeOwned + Serialize>(request: RequestBuilder) -> Resul
                 .map_err(|_| Failure::http(status, "invalid_json_response"))?,
         )
     };
-    write_json(
-        std::io::stdout().lock(),
-        &Output {
-            status,
-            etag,
-            body: result,
-        },
-    )
+    Ok(Output {
+        status,
+        etag,
+        body: result,
+    })
 }
 fn write_json(writer: impl Write, value: &impl Serialize) -> Result<(), Failure> {
     let mut writer = writer;
@@ -545,6 +605,16 @@ fn write_json(writer: impl Write, value: &impl Serialize) -> Result<(), Failure>
 }
 
 async fn run(cli: Cli) -> Result<(), Failure> {
+    if let Command::Equipment(EquipmentCommand::Validate { input }) = &cli.command {
+        let catalog = read_equipment_catalog(input)?;
+        return write_json(
+            std::io::stdout().lock(),
+            &CatalogValidation {
+                equipment: catalog.equipment.len(),
+                photos: catalog_photos(&catalog).len(),
+            },
+        );
+    }
     let api = Api::new(&cli)?;
     match cli.command {
         Command::Health => send::<String>(api.request(Method::GET, "/health")?).await,
@@ -594,6 +664,61 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             )?)
             .await
         }
+        Command::Equipment(command) => match command {
+            EquipmentCommand::List(page) => {
+                send::<Page<Equipment>>(page.apply(api.request(Method::GET, "/v1/equipment")?))
+                    .await
+            }
+            EquipmentCommand::Get { id } => {
+                send::<Equipment>(
+                    api.request(Method::GET, &format!("/v1/equipment/{}", id.as_ref()))?,
+                )
+                .await
+            }
+            EquipmentCommand::Create { input, key } => {
+                send::<Equipment>(body::<EquipmentInput>(
+                    keyed(api.request(Method::POST, "/v1/equipment")?, key),
+                    input,
+                )?)
+                .await
+            }
+            EquipmentCommand::Update {
+                id,
+                input,
+                revision: rev,
+            } => {
+                send::<Equipment>(body::<EquipmentInput>(
+                    revision(
+                        api.request(Method::PUT, &format!("/v1/equipment/{}", id.as_ref()))?,
+                        rev,
+                    ),
+                    input,
+                )?)
+                .await
+            }
+            EquipmentCommand::Validate { .. } => Err(Failure::local("invalid_arguments")),
+            EquipmentCommand::Sync {
+                input,
+                dry_run,
+                archive_missing,
+            } => sync_equipment(&api, &input, dry_run, archive_missing).await,
+            EquipmentCommand::PhotoPut {
+                id,
+                file,
+                revision: rev,
+            } => {
+                let bytes = read_photo(&file)?;
+                send::<Equipment>(
+                    revision(
+                        api.request(Method::PUT, &format!("/v1/equipment/{}/photo", id.as_ref()))?,
+                        rev,
+                    )
+                    .header("Content-Type", "image/png")
+                    .body(bytes),
+                )
+                .await
+            }
+        },
         Command::Reorders(command) => match command {
             Reorders::List { status, page } => {
                 let mut request = api.request(Method::GET, "/v1/reorders")?;
@@ -764,6 +889,149 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             }
         },
     }
+}
+
+#[derive(Serialize)]
+struct CatalogValidation {
+    equipment: usize,
+    photos: usize,
+}
+
+fn catalog_photos(catalog: &EquipmentCatalog) -> std::collections::BTreeSet<&PhotoDigest> {
+    catalog
+        .equipment
+        .iter()
+        .filter_map(|item| item.photo_sha256.as_ref())
+        .collect()
+}
+
+fn read_photo(file: &std::path::Path) -> Result<Vec<u8>, Failure> {
+    if !std::fs::symlink_metadata(file)
+        .map_err(|_| Failure::local("input_read_failed"))?
+        .is_file()
+    {
+        return Err(Failure::local("input_read_failed"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .map_err(|_| Failure::local("input_read_failed"))?
+        .take(MAX_PHOTO_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::local("input_read_failed"))?;
+    if bytes.len() > MAX_PHOTO_BYTES {
+        return Err(Failure::local("input_too_large"));
+    }
+    Ok(bytes)
+}
+
+fn read_catalog_photo(catalog: &std::path::Path, sha: &PhotoDigest) -> Result<Vec<u8>, Failure> {
+    let parent = catalog
+        .parent()
+        .ok_or_else(|| Failure::local("invalid_arguments"))?;
+    let file = parent
+        .join("equipment-images")
+        .join(format!("{}.png", sha.as_ref()));
+    let bytes = read_photo(&file)?;
+    if photo_digest(&bytes).map_err(|_| Failure::local("invalid_photo"))? != *sha {
+        return Err(Failure::local("photo_hash_mismatch"));
+    }
+    Ok(bytes)
+}
+
+fn read_equipment_catalog(path: &std::path::Path) -> Result<EquipmentCatalog, Failure> {
+    if path.as_os_str() == "-" {
+        return Err(Failure::local("invalid_arguments"));
+    }
+    let mut catalog: EquipmentCatalog = Input {
+        input: path.to_owned(),
+    }
+    .read()?;
+    catalog
+        .validate()
+        .map_err(|_| Failure::local("invalid_input"))?;
+    for sha in catalog_photos(&catalog) {
+        read_catalog_photo(path, sha)?;
+    }
+    Ok(catalog)
+}
+
+async fn equipment_preview(
+    api: &Api,
+    input: &EquipmentImport,
+) -> Result<Output<Option<EquipmentImportPlan>>, Failure> {
+    read_response(
+        api.request(Method::POST, "/v1/equipment-imports/preview")?
+            .json(input),
+    )
+    .await
+}
+
+async fn sync_equipment(
+    api: &Api,
+    path: &std::path::Path,
+    dry_run: bool,
+    archive_missing: bool,
+) -> Result<(), Failure> {
+    let input = EquipmentImport {
+        catalog: read_equipment_catalog(path)?,
+        archive_missing,
+    };
+    let output = equipment_preview(api, &input).await?;
+    let plan = output
+        .body
+        .as_ref()
+        .ok_or_else(|| Failure::local("invalid_json_response"))?;
+    if !plan.applicable {
+        write_json(std::io::stdout().lock(), &output)?;
+        return Err(Failure::local("catalog_conflict"));
+    }
+    if dry_run
+        || plan
+            .equipment
+            .iter()
+            .all(|row| row.action == EquipmentImportAction::Unchanged)
+    {
+        return write_json(std::io::stdout().lock(), &output);
+    }
+    let expected_photos = catalog_photos(&input.catalog);
+    for sha in &plan.missing_photos {
+        if !expected_photos.contains(sha) {
+            return Err(Failure::local("unrequested_photo"));
+        }
+        let bytes = read_catalog_photo(path, sha)?;
+        read_response::<()>(
+            api.request(
+                Method::PUT,
+                &format!("/v1/equipment-photos/{}", sha.as_ref()),
+            )?
+            .header("Content-Type", "image/png")
+            .body(bytes),
+        )
+        .await?;
+    }
+    let key = format!("equipment-sync-{}", plan.preview_token);
+    let request = EquipmentImportApply {
+        preview_token: plan.preview_token.clone(),
+        input,
+    };
+    let saved = read_response::<EquipmentImportPlan>(
+        api.request(Method::POST, "/v1/equipment-imports")?
+            .header("Idempotency-Key", key)
+            .json(&request),
+    )
+    .await?;
+    let verified = equipment_preview(api, &request.input).await?;
+    if !verified.body.as_ref().is_some_and(|plan| {
+        plan.applicable
+            && plan.missing_photos.is_empty()
+            && plan
+                .equipment
+                .iter()
+                .all(|row| row.action == EquipmentImportAction::Unchanged)
+    }) {
+        return Err(Failure::local("catalog_verify_failed"));
+    }
+    write_json(std::io::stdout().lock(), &saved)
 }
 
 #[tokio::main]

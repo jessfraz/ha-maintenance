@@ -9,17 +9,29 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import HomeAssistantView
 
 from .client import Actor, ResponseTooLarge
-from .const import DOMAIN, MAX_REQUEST_BYTES
+from .const import DOMAIN, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
 from .coordinator import MaintenanceCoordinator
 from .models import ITEM_ID
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _CHECKLIST_ROUTE = re.compile(rf"items/{ITEM_ID.pattern}/checklist/{_UUID}")
 _REORDER_ROUTE = re.compile(rf"items/{ITEM_ID.pattern}/reorders")
+_TASK_EQUIPMENT_ROUTE = re.compile(rf"items/{ITEM_ID.pattern}/equipment")
+_EQUIPMENT_PHOTO_ROUTE = re.compile(rf"equipment/{ITEM_ID.pattern}/photo")
+_CATALOG_PHOTO_ROUTE = re.compile(r"equipment-photos/[0-9a-f]{64}")
+_MAX_PHOTO_BYTES = 5 * 1024 * 1024
+_MAX_CATALOG_BYTES = 512 * 1024
 _ROUTES = (
     (re.compile(r"items"), frozenset({"GET", "POST"})),
     (re.compile(r"summary|system|health"), frozenset({"GET"})),
     (re.compile(r"home-assistant/registry"), frozenset({"GET"})),
+    (re.compile(r"equipment"), frozenset({"GET", "POST"})),
+    (re.compile(rf"equipment/{ITEM_ID.pattern}"), frozenset({"GET", "PUT"})),
+    (re.compile(rf"equipment/{ITEM_ID.pattern}/tasks"), frozenset({"GET"})),
+    (_EQUIPMENT_PHOTO_ROUTE, frozenset({"GET", "PUT", "DELETE"})),
+    (_CATALOG_PHOTO_ROUTE, frozenset({"PUT"})),
+    (_TASK_EQUIPMENT_ROUTE, frozenset({"GET"})),
+    (re.compile(r"equipment-imports(?:/preview)?"), frozenset({"POST"})),
     (re.compile(rf"items/{ITEM_ID.pattern}"), frozenset({"GET", "PATCH", "DELETE"})),
     (re.compile(rf"items/{ITEM_ID.pattern}/events"), frozenset({"GET"})),
     (re.compile(rf"items/{ITEM_ID.pattern}/completions"), frozenset({"POST"})),
@@ -66,7 +78,11 @@ class MaintenanceView(HomeAssistantView):
         if request.method == "GET":
             if path == "items":
                 allowed_query = _LIST_QUERY
-            elif path.endswith("/events"):
+            elif (
+                path.endswith("/events")
+                or path == "equipment"
+                or _TASK_EQUIPMENT_ROUTE.fullmatch(path)
+            ):
                 allowed_query = _EVENT_QUERY
             elif path == "reorders":
                 allowed_query = _REORDER_QUERY
@@ -75,7 +91,10 @@ class MaintenanceView(HomeAssistantView):
         user = request["hass_user"]
         if not user.is_active:
             raise web.HTTPForbidden
-        if path == "home-assistant/registry" and not user.is_admin:
+        equipment = path.startswith("equipment") or bool(
+            _TASK_EQUIPMENT_ROUTE.fullmatch(path)
+        )
+        if (path == "home-assistant/registry" or equipment) and not user.is_admin:
             raise web.HTTPForbidden
         admin_only = request.method != "GET" and not (
             path.endswith("/completions")
@@ -87,17 +106,31 @@ class MaintenanceView(HomeAssistantView):
         coordinator = loaded_coordinator(self._hass)
         if coordinator is None:
             raise web.HTTPServiceUnavailable
+        photo_put = request.method == "PUT" and bool(
+            _EQUIPMENT_PHOTO_ROUTE.fullmatch(path)
+            or _CATALOG_PHOTO_ROUTE.fullmatch(path)
+        )
+        photo_get = request.method == "GET" and bool(
+            _EQUIPMENT_PHOTO_ROUTE.fullmatch(path)
+        )
+        if photo_put and request.headers.get("Content-Type") != "image/png":
+            raise web.HTTPUnsupportedMediaType
+        request_limit = MAX_REQUEST_BYTES
+        if photo_put:
+            request_limit = _MAX_PHOTO_BYTES
+        elif path.startswith("equipment-imports"):
+            request_limit = _MAX_CATALOG_BYTES
         content_length = request.content_length or 0
-        if content_length > MAX_REQUEST_BYTES:
+        if content_length > request_limit:
             raise web.HTTPRequestEntityTooLarge(
-                max_size=MAX_REQUEST_BYTES, actual_size=content_length
+                max_size=request_limit, actual_size=content_length
             )
         payload = bytearray()
         async for chunk in request.content.iter_chunked(16 * 1024):
             payload.extend(chunk)
-            if len(payload) > MAX_REQUEST_BYTES:
+            if len(payload) > request_limit:
                 raise web.HTTPRequestEntityTooLarge(
-                    max_size=MAX_REQUEST_BYTES, actual_size=len(payload)
+                    max_size=request_limit, actual_size=len(payload)
                 )
         headers = {
             key: request.headers[key]
@@ -122,6 +155,10 @@ class MaintenanceView(HomeAssistantView):
                     owner=user.is_owner and user.is_admin,
                 ),
                 headers=headers,
+                content_type="image/png" if photo_put else "application/json",
+                max_response_bytes=_MAX_PHOTO_BYTES
+                if photo_get
+                else MAX_RESPONSE_BYTES,
             )
         except TimeoutError:
             raise web.HTTPGatewayTimeout from None
@@ -130,10 +167,11 @@ class MaintenanceView(HomeAssistantView):
         if (
             request.method != "GET"
             and response.status < 300
+            and not equipment
             and not _REORDER_ROUTE.fullmatch(path)
             and not path.startswith("reorders/")
         ):
-            # Reorders do not change the tasks used by native entities.
+            # Equipment and reorders do not change native task entities.
             entry = coordinator.config_entry
             if entry is not None:
                 entry.async_create_background_task(

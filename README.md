@@ -43,6 +43,18 @@ Recurring tasks require a first due date. The form defaults to today in the
 task's time zone. Checklists reset for each new occurrence; completed history
 stays unchanged.
 
+## Equipment
+
+Open **Equipment** to search appliances and other physical items by name,
+model, or location. Each item can have a photo, manual, parts links, and
+links to its existing maintenance tasks. Connected devices are optional.
+Equipment records have no schedule. A task link preserves the task's due
+date and completion history.
+
+Add equipment in the app or manage it in a [private JSON catalog](docs/cli.md#equipment-catalog).
+Use catalog sync to review changes before applying them. Keep real photos,
+serial numbers, and records out of this repository.
+
 ## Home Assistant
 
 Use the included [task-list card](home-maintenance/DOCS.md#dashboard-card) to open

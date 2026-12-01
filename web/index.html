@@ -40,6 +40,7 @@
         >
         <button id="connect">Connect</button>
       </form>
+      <nav id="maintenance-views" hidden></nav>
       <section id="dashboard" hidden aria-label="Maintenance dashboard">
         <h1 class="sr-only">Maintenance</h1>
         <section id="standing-instructions" class="standing-instructions" hidden aria-labelledby="standing-instructions-title">
@@ -97,6 +98,21 @@
           <p id="installation-error" role="alert"></p>
         </details>
       </section>
+      <section id="equipment-view" hidden aria-labelledby="equipment-title">
+        <div class="equipment-heading">
+          <h2 id="equipment-title" tabindex="-1">Equipment</h2>
+          <button id="add-equipment" type="button">Add equipment</button>
+        </div>
+        <div class="equipment-toolbar">
+          <label for="equipment-search">Search<input id="equipment-search" type="search" placeholder="Name, model, or location" autocomplete="off"></label>
+          <label for="equipment-category-filter">Category<select id="equipment-category-filter"><option value="">All categories</option></select></label>
+          <label class="equipment-check" for="equipment-retired"><input id="equipment-retired" type="checkbox">Show retired</label>
+        </div>
+        <p id="equipment-status" class="muted" role="status"></p>
+        <p id="equipment-error" role="alert"></p>
+        <button id="retry-equipment" class="quiet" type="button" hidden>Retry</button>
+        <div id="equipment-grid" class="equipment-grid"></div>
+      </section>
     </main>
     <footer id="app-footer" class="app-footer" hidden></footer>
     <dialog id="detail" aria-labelledby="detail-title">
@@ -112,6 +128,7 @@
         </button>
       </div>
       <div id="detail-content"></div>
+      <section id="detail-equipment" class="equipment-section" hidden></section>
       <div id="actions" class="actions"></div>
       <p id="detail-status" class="muted" role="status" aria-live="polite"></p>
       <p id="detail-error" role="alert"></p>
@@ -121,6 +138,71 @@
         <p id="events-status" class="muted" role="status"></p>
         <button id="more-events" class="quiet" hidden>Load more history</button>
       </section>
+    </dialog>
+    <dialog id="equipment-detail" aria-labelledby="equipment-detail-title">
+      <div class="dialog-heading">
+        <div><p id="equipment-place"></p><h2 id="equipment-detail-title"></h2></div>
+        <button id="close-equipment-detail" type="button" class="quiet close" aria-label="Close equipment details">×</button>
+      </div>
+      <div id="equipment-detail-content"></div>
+      <p id="equipment-detail-error" role="alert"></p>
+      <section id="equipment-tasks" class="equipment-section" aria-labelledby="equipment-tasks-title">
+        <h3 id="equipment-tasks-title">Maintenance tasks</h3>
+        <div id="equipment-task-links"></div>
+      </section>
+      <div class="actions"><button id="edit-equipment" type="button" class="quiet">Edit equipment</button></div>
+    </dialog>
+    <dialog id="equipment-editor" class="dialog-panel" aria-labelledby="equipment-edit-title">
+      <form id="equipment-edit-form">
+        <div class="dialog-heading">
+          <h2 id="equipment-edit-title">Add equipment</h2>
+          <button id="close-equipment-editor" type="button" class="quiet close" aria-label="Close equipment editor">×</button>
+        </div>
+        <div class="dialog-body">
+          <label>Name<input name="name" required maxlength="200" autocomplete="off" autofocus></label>
+          <div id="equipment-edit-photo">
+            <label for="equipment-photo"><span id="equipment-photo-label">Photo</span><input id="equipment-photo" type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <label id="equipment-photo-remove-option" class="equipment-check" hidden><input id="equipment-photo-remove" type="checkbox">Remove current photo</label>
+          </div>
+          <div class="columns">
+            <label>Location<input name="location" maxlength="200" autocomplete="off"></label>
+            <label>Category<input name="category" list="equipment-categories" maxlength="200" autocomplete="off"></label>
+            <datalist id="equipment-categories"></datalist>
+            <label>Manufacturer<input name="manufacturer" maxlength="200" autocomplete="off"></label>
+            <label>Model<input name="model" maxlength="200" autocomplete="off"></label>
+            <label>Serial number<input name="serial" maxlength="200" autocomplete="off"></label>
+            <label>Status<select name="status">
+              <option value="">Unknown</option><option value="installed">Installed</option>
+              <option value="owned">Owned</option><option value="ordered">Ordered</option>
+              <option value="retired">Retired</option>
+            </select></label>
+          </div>
+          <details class="equipment-editor-section" id="equipment-resources-editor">
+            <summary>Manuals, parts, and specifications</summary>
+            <label>Primary reorder link<input type="url" name="reorder_url" maxlength="2048" autocomplete="off"></label>
+            <div id="equipment-spec-rows" class="equipment-editor-rows"></div>
+            <button id="add-equipment-spec" type="button" class="quiet">Add specification</button>
+            <div id="equipment-resource-rows" class="equipment-editor-rows"></div>
+            <button id="add-equipment-resource" type="button" class="quiet">Add link</button>
+          </details>
+          <details class="equipment-editor-section">
+            <summary>Linked maintenance tasks</summary>
+            <div id="equipment-tasks-chosen" class="equipment-editor-rows"></div>
+            <label for="equipment-task-search">Find a maintenance task<input id="equipment-task-search" type="search" autocomplete="off"></label>
+            <div id="equipment-task-choices" class="equipment-editor-rows"></div>
+          </details>
+          <details class="equipment-editor-section">
+            <summary>Linked Home Assistant devices and entities</summary>
+            <div id="equipment-ha-chosen" class="equipment-editor-rows"></div>
+            <label for="equipment-ha-search">Find a device or entity<input id="equipment-ha-search" type="search" autocomplete="off"></label>
+            <div id="equipment-ha-choices" class="equipment-editor-rows"></div>
+          </details>
+        </div>
+        <div class="dialog-footer">
+          <p id="equipment-edit-error" role="alert"></p>
+          <div class="actions"><button id="cancel-equipment-editor" type="button" class="quiet">Cancel</button><button id="save-equipment" type="submit">Save equipment</button></div>
+        </div>
+      </form>
     </dialog>
     <dialog id="editor" class="dialog-panel" aria-labelledby="edit-title">
       <form id="edit-form">

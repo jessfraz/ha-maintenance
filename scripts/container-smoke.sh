@@ -236,6 +236,19 @@ check_item() {
     check_reorder
 }
 
+check_equipment() {
+    request GET /v1/equipment/example-air-cleaner 200 --header "Authorization: Bearer $token"
+    jq --exit-status --arg sha "$photo_digest" \
+        '.catalog_owned and .photo_sha256 == $sha and .item_ids == ["example-filter"]' "$scratch/response.json" >/dev/null
+    request GET /v1/equipment/example-air-cleaner/photo 200 --header "Authorization: Bearer $token"
+    cmp --silent "$scratch/air-cleaner.png" "$scratch/response.json"
+    request GET /v1/equipment/example-air-cleaner/tasks 200 --header "Authorization: Bearer $token"
+    jq --exit-status --slurpfile completion "$scratch/completion.json" \
+        '.items[0] | .id == "example-filter" and .last_completion == $completion[0]' "$scratch/response.json" >/dev/null
+    request GET /v1/items/example-filter/equipment 200 --header "Authorization: Bearer $token"
+    jq --exit-status '.items[0].id == "example-air-cleaner"' "$scratch/response.json" >/dev/null
+}
+
 check_reorder() {
     # Replaying the accepted press must keep its immutable acknowledgement,
     # including after resolution and later changes to the source task.
@@ -396,6 +409,30 @@ request PUT "/v1/items/example-filter/checklist/$other_step_id" 200 \
 jq '.occurrence.checklist' "$scratch/response.json" > "$scratch/current-checklist.json"
 check_item
 
+photo_digest=$(python3 - "$scratch/air-cleaner.png" <<'PY'
+import base64
+import hashlib
+from pathlib import Path
+import sys
+
+photo = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYs2o3AAPnAgL8irJcAAAAAElFTkSuQmCC")
+Path(sys.argv[1]).write_bytes(photo)
+print(hashlib.sha256(photo).hexdigest())
+PY
+)
+request PUT "/v1/equipment-photos/$photo_digest" 204 --header "Authorization: Bearer $token" \
+    --header 'Content-Type: image/png' --data-binary "@$scratch/air-cleaner.png"
+equipment_import=$(jq --compact-output --arg sha "$photo_digest" \
+    '{catalog: (.equipment[0] += {photo_sha256: $sha,item_ids:["example-filter"]}), archive_missing: false}' \
+    "$repo_root/config/equipment.example.json")
+request POST /v1/equipment-imports/preview 200 --header "Authorization: Bearer $token" \
+    --header 'Content-Type: application/json' --data "$equipment_import"
+equipment_apply=$(jq --compact-output --argjson input "$equipment_import" \
+    'select(.applicable and .missing_photos == []) | {input:$input, preview_token}' "$scratch/response.json")
+request POST /v1/equipment-imports 200 --header "Authorization: Bearer $token" \
+    --header 'Content-Type: application/json' --header 'Idempotency-Key: smoke-equipment' --data "$equipment_apply"
+check_equipment
+
 # Supervisor supplies root-owned options. Restart through that path to exercise
 # generated pairing credentials and their private ownership on a persistent volume.
 stop_container
@@ -478,6 +515,7 @@ wait_for_api
 check_process_user
 check_credentials
 check_item
+check_equipment
 docker cp "$container:/data/credentials.json" "$scratch/restored-credentials.json"
 cmp --silent "$scratch/credentials.json" "$scratch/restored-credentials.json"
 request POST /v1/items/example-filter/completions 200 \

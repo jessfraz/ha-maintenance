@@ -1,6 +1,8 @@
 """Cross-language contract through real HA and a compiled Rust service."""
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
 from collections.abc import AsyncIterator, Callable
@@ -53,6 +55,69 @@ class RustBackend:
     origin: str
     owner_token: str = field(repr=False)
     integration_token: str = field(repr=False)
+
+
+async def test_equipment_images_and_catalog_stay_behind_the_admin_bridge(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    hass_user_token: str,
+    rust_backend: RustBackend,
+) -> None:
+    """A real catalog round trip through the Home Assistant adapter."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_BACKEND_URL: rust_backend.origin,
+            CONF_TOKEN: rust_backend.integration_token,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    admin = await hass_client()
+    member = await hass_client(hass_user_token)
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOYs2o3AAPnAgL8irJcAAAAAElFTkSuQmCC"
+    )
+    digest = hashlib.sha256(png).hexdigest()
+    photo = f"{PREFIX}/equipment-photos/{digest}"
+    assert (await member.get(f"{PREFIX}/equipment")).status == 403
+    assert (
+        await member.put(photo, data=png, headers={"Content-Type": "image/png"})
+    ).status == 403
+    assert (await admin.put(photo, data=png)).status == 415
+    assert (
+        await admin.put(photo, data=png, headers={"Content-Type": "image/png"})
+    ).status == 204
+    source = {
+        "catalog": {
+            "equipment": [
+                {
+                    "id": "example-appliance",
+                    "name": "Example appliance",
+                    "photo_sha256": digest,
+                }
+            ]
+        },
+        "archive_missing": False,
+    }
+    preview = await admin.post(f"{PREFIX}/equipment-imports/preview", json=source)
+    assert preview.status == 200
+    plan = await preview.json()
+    assert plan["missing_photos"] == []
+    saved = await admin.post(
+        f"{PREFIX}/equipment-imports",
+        json={"input": source, "preview_token": plan["preview_token"]},
+        headers={"Idempotency-Key": "example-equipment-sync"},
+    )
+    assert saved.status == 200
+    image = f"{PREFIX}/equipment/example-appliance/photo"
+    assert (await member.get(image)).status == 403
+    response = await admin.get(image)
+    assert response.status == 200
+    assert response.headers["ETag"] == f'"{digest}"'
+    assert response.headers["Cache-Control"] == "no-store"
+    assert await response.read() == png
 
 
 @pytest.mark.parametrize(
