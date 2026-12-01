@@ -73,6 +73,8 @@
         # The fixture servers bind only to loopback during the check phase.
         __darwinAllowLocalNetworking = true;
         nativeBuildInputs = [pkgs.pkg-config];
+        # nixpkgs builds the Rust TLS and SQLite bindings against system libraries.
+        buildInputs = [pkgs.aws-lc pkgs.sqlite];
         meta = {
           description = "Native JSON client for the Maintenance API";
           license = pkgs.lib.licenses.mit;
