@@ -23,8 +23,14 @@ use home_maintenance::{
     store::Store,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "example-cli-owner-credential-at-least-32-characters";
+const EQUIPMENT_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+    0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 152, 179, 106, 55, 0, 3,
+    231, 2, 2, 252, 138, 178, 92, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
 
 fn binary(url: &str, args: &[&str], input: &str, token: Option<&str>) -> Output {
     configured_binary(Some(url), args, input, token, &[])
@@ -156,13 +162,44 @@ fn item() -> CreateItem {
     item
 }
 
+#[test]
+fn equipment_validate_rejects_a_corrupt_png_with_a_matching_digest() {
+    let mut catalog: EquipmentCatalog =
+        serde_json::from_str(include_str!("../config/equipment.example.json")).unwrap();
+    let mut damaged_photo = EQUIPMENT_PNG.to_vec();
+    damaged_photo[44] ^= 1;
+    let digest: String = Sha256::digest(&damaged_photo)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    catalog.equipment[0].photo_sha256 = Some(digest.clone().try_into().unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let catalog_file = directory.path().join("equipment.json");
+    let images = directory.path().join("equipment-images");
+    std::fs::create_dir(&images).unwrap();
+    std::fs::write(images.join(format!("{digest}.png")), damaged_photo).unwrap();
+    std::fs::write(&catalog_file, json(&catalog)).unwrap();
+
+    failure(
+        configured_binary(
+            None,
+            &[
+                "equipment",
+                "validate",
+                "--input",
+                catalog_file.to_str().unwrap(),
+            ],
+            "",
+            None,
+            &[],
+        ),
+        None,
+        "invalid_photo",
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn equipment_sync_owns_only_catalog_rows_and_reuses_shared_photos() {
-    const PNG: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
-        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 152, 179, 106, 55,
-        0, 3, 231, 2, 2, 252, 138, 178, 92, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
     let service = Service::new().await;
     let task = success::<Item>(
         service.call(
@@ -182,7 +219,7 @@ async fn equipment_sync_owns_only_catalog_rows_and_reuses_shared_photos() {
     );
     let mut catalog: EquipmentCatalog =
         serde_json::from_str(include_str!("../config/equipment.example.json")).unwrap();
-    let digest = photo_digest(PNG).unwrap();
+    let digest = photo_digest(EQUIPMENT_PNG).unwrap();
     catalog.equipment[0].item_ids.push(task.id.clone());
     catalog.equipment[0].photo_sha256 = Some(digest.clone());
     let mut second = catalog.equipment[0].clone();
@@ -195,7 +232,7 @@ async fn equipment_sync_owns_only_catalog_rows_and_reuses_shared_photos() {
     let images = directory.path().join("equipment-images");
     std::fs::create_dir(&images).unwrap();
     let photo = images.join(format!("{}.png", digest.as_ref()));
-    std::fs::write(&photo, PNG).unwrap();
+    std::fs::write(&photo, EQUIPMENT_PNG).unwrap();
     std::fs::write(&catalog_file, json(&catalog)).unwrap();
     let file = catalog_file.to_str().unwrap();
     let validated = configured_binary(
@@ -248,7 +285,7 @@ async fn equipment_sync_owns_only_catalog_rows_and_reuses_shared_photos() {
             .unwrap();
         assert!(response.status().is_success());
         assert_eq!(response.headers()["content-type"], "image/png");
-        assert_eq!(response.bytes().await.unwrap().as_ref(), PNG);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), EQUIPMENT_PNG);
     }
     let unchanged = success::<EquipmentImportPlan>(
         service.call(&["equipment", "sync", "--input", file], ""),

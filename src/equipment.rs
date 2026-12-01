@@ -245,8 +245,8 @@ pub struct EquipmentImportPlan {
 }
 
 pub fn photo_digest(bytes: &[u8]) -> Result<PhotoDigest, Error> {
-    // Uploads come from the browser's PNG encoder. Bound the encoded body and
-    // dimensions, then serve it only as a PNG with sniffing disabled.
+    // Check the dimensions, chunk boundaries, and integrity before retaining
+    // an immutable image. The HTTP handler serves PNG with sniffing disabled.
     let [
         137,
         80,
@@ -284,6 +284,7 @@ pub fn photo_digest(bytes: &[u8]) -> Result<PhotoDigest, Error> {
         ]
         .into_iter()
         .all(|edge| (1..=MAX_PHOTO_EDGE).contains(&edge))
+        || !png_chunk_crc_matches(&bytes[12..33])
         || !png_chunks_are_complete(&bytes[33..])
     {
         return Err(Error::Invalid(
@@ -300,22 +301,36 @@ fn png_chunks_are_complete(mut bytes: &[u8]) -> bool {
         let Some((chunk, remaining)) = kind.split_at_checked(length.saturating_add(8)) else {
             return false;
         };
+        if !png_chunk_crc_matches(chunk) {
+            return false;
+        }
         match &chunk[..4] {
             b"IDAT" => pixels |= length > 0,
             // Keep private photos free of location and text metadata. Browser
             // canvas and prepared product images don't need these chunks.
             b"IHDR" | b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" => return false,
-            b"IEND" => {
-                return pixels
-                    && length == 0
-                    && remaining.is_empty()
-                    && chunk == [73, 69, 78, 68, 174, 66, 96, 130];
-            }
+            b"IEND" => return pixels && length == 0 && remaining.is_empty(),
             _ => {}
         }
         bytes = remaining;
     }
     false
+}
+
+fn png_chunk_crc_matches(chunk: &[u8]) -> bool {
+    let Some((data, expected)) = chunk.split_last_chunk::<4>() else {
+        return false;
+    };
+    // PNG uses CRC-32/ISO-HDLC over the chunk type and data.
+    let mut crc = u32::MAX;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = 0_u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc == u32::from_be_bytes(*expected)
 }
 
 pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
