@@ -95,6 +95,8 @@ class MaintenanceClient:
         body: bytes | None = None,
         actor: Actor | None = None,
         headers: dict[str, str] | None = None,
+        content_type: str = "application/json",
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
     ) -> BackendResponse:
         """Contact a fixed backend without following redirects or leaking auth."""
         upstream_headers = {
@@ -102,7 +104,7 @@ class MaintenanceClient:
             "Accept": "application/json",
         }
         if body:
-            upstream_headers["Content-Type"] = "application/json"
+            upstream_headers["Content-Type"] = content_type
         if headers:
             upstream_headers.update(
                 (key, value)
@@ -123,7 +125,7 @@ class MaintenanceClient:
             response_limit = (
                 MAX_REGISTRY_BYTES
                 if method == "GET" and path == "/v1/home-assistant/registry"
-                else MAX_RESPONSE_BYTES
+                else max_response_bytes
             )
             payload = bytearray()
             async for chunk in response.content.iter_chunked(16 * 1024):
@@ -132,7 +134,14 @@ class MaintenanceClient:
                     raise ResponseTooLarge
             public_headers = {
                 header: response.headers[header]
-                for header in ("Content-Type", "ETag", "Retry-After", "Cache-Control")
+                for header in (
+                    "Content-Type",
+                    "ETag",
+                    "Retry-After",
+                    "Cache-Control",
+                    "Content-Security-Policy",
+                    "X-Content-Type-Options",
+                )
                 if header in response.headers
             }
             return BackendResponse(response.status, bytes(payload), public_headers)

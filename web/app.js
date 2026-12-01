@@ -2,6 +2,7 @@
 
 import { shell } from "./shell.js";
 import { setNotice } from "./app-kit.js";
+import { setupEquipment } from "./equipment.js";
 
 const byId = (id) => document.getElementById(id);
 const base = new URL(document.baseURI);
@@ -73,11 +74,11 @@ function errorMessage(error) {
     : "The request could not be completed.";
 }
 
-async function api(path, options = {}) {
+async function request(path, options = {}) {
   const headers = new Headers(options.headers);
   headers.set("X-Maintenance-Request", "1");
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (options.body !== undefined)
+  if (options.body !== undefined && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
   let response;
   try {
@@ -92,6 +93,11 @@ async function api(path, options = {}) {
       "The service could not be reached. Check your connection and try again.",
     );
   }
+  return response;
+}
+
+async function api(path, options = {}) {
+  const response = await request(path, options);
   if (response.status === 204) return null;
   let body;
   try {
@@ -966,6 +972,7 @@ async function openDetail(id, updateRoute = true) {
   byId("more-events").hidden = true;
   byId("events-status").textContent = "Loading history…";
   renderDetail();
+  if (isOwner) void equipment.taskEquipment(id);
   if (!byId("detail").open) byId("detail").showModal();
   void loadHomeAssistantRegistry();
   if (updateRoute) navigate(id);
@@ -975,6 +982,7 @@ async function openDetail(id, updateRoute = true) {
 
 function closeDetail(updateRoute = true) {
   ++detailGeneration;
+  equipment.clearTask();
   selected = null;
   byId("detail").close();
   if (updateRoute) navigate(null);
@@ -1622,7 +1630,7 @@ function renderSystem(system) {
   canManageInstructions = system.can_manage_instructions === true;
   byId("schedule-kind").querySelector('[value="instruction"]').disabled =
     !canManageInstructions;
-  byId("add").hidden = !isOwner;
+  byId("add").hidden = !isOwner || !byId("equipment-view").hidden;
   byId("installation").hidden = !isOwner;
   shell.setVersion(system.version);
   shell.setStatus(system.integration_connected ? "Home Assistant connected" : "Home Assistant not paired", system.integration_connected ? "ok" : "neutral");
@@ -1637,10 +1645,21 @@ async function connect() {
   byId("token").value = "";
   notice("");
   await load();
+  await equipment.connect(isOwner);
   if (isOwner) await loadInstallation();
   const id = routeId();
   if (id) await openDetail(id, false);
 }
+
+const equipment = setupEquipment({
+  api, request, errorMessage, safeLink,
+  openTask: (id) => guarded(() => openDetail(id))(),
+  closeTask: () => closeDetail(),
+  renderTasks: renderList,
+  homeAssistantLink: haReferenceLink,
+  homeAssistantName: haReferenceName,
+  loadRegistry: loadHomeAssistantRegistry,
+});
 
 byId("login").addEventListener(
   "submit",
@@ -1730,6 +1749,7 @@ byId("view").addEventListener(
 byId("home").addEventListener("click", (event) => {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
+  if (isOwner) equipment.showTasks();
   byId("editor").close();
   closeDetail();
 });

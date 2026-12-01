@@ -1,0 +1,20 @@
+{
+  "equipment": [
+    {
+      "id": "example-air-cleaner",
+      "name": "Air cleaner",
+      "category": "Air treatment",
+      "location": "Workshop",
+      "manufacturer": "Example Works",
+      "model": "AC-200",
+      "status": "installed",
+      "specs": [
+        { "label": "Filter", "value": "AC-200F" }
+      ],
+      "resources": [
+        { "kind": "manual", "label": "Owner’s manual", "url": "https://example.com/air-cleaner/manual" },
+        { "kind": "reorder", "label": "Replacement filter", "url": "https://example.com/air-cleaner/filter" }
+      ]
+    }
+  ]
+}

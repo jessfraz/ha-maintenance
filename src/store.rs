@@ -150,6 +150,7 @@ struct ItemRow {
 macro_rules! item_select {
     () => { "SELECT i.id,i.definition,i.revision,i.archived,i.status,i.source,i.occurrence_id,i.due,i.checklist,c.id AS completion_id,c.occurrence_id AS completed_occurrence,c.completed_at,c.actor,c.previous_due,c.next_due,c.checklist AS completion_checklist,c.source AS completion_source FROM items i LEFT JOIN completions c ON c.sequence=i.last_completion_id" };
 }
+mod equipment;
 const ITEM_GET: &str = concat!(item_select!(), " WHERE i.id=?");
 const ITEM_LIST: &str = concat!(
     item_select!(),
@@ -633,6 +634,7 @@ impl Store {
             .bind(id.as_ref())
             .execute(&mut *transaction)
             .await?;
+        equipment::revise_equipment_before_task_delete(&mut transaction, id).await?;
         sqlx::query(ITEM_DELETE)
             .bind(id.as_ref())
             .execute(&mut *transaction)

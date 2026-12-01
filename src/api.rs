@@ -27,6 +27,8 @@ use crate::{
     store::{Management, Store},
 };
 
+mod equipment;
+
 #[derive(Clone)]
 pub struct Context {
     pub store: Store,
@@ -786,7 +788,7 @@ fn static_response(
     content_type: &'static str,
 ) -> Result<Response<Body>, HttpError> {
     Response::builder().header("content-type",content_type).header("cache-control","no-store")
-        .header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+        .header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
         .header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(Body::from(content)).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
 }
 fn dashboard(request: &RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
@@ -900,6 +902,7 @@ pub fn description() -> Result<ApiDescription<Arc<Context>>> {
     for endpoint in endpoints {
         api.register(endpoint).context("register API endpoint")?;
     }
+    equipment::register(&mut api)?;
     Ok(api)
 }
 pub fn openapi() -> Result<serde_json::Value> {

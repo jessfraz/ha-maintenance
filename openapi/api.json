@@ -307,6 +307,335 @@
         "description": "The mutable entity_id is a display/link hint, never a reference identity.",
         "type": "string"
       },
+      "Equipment": {
+        "properties": {
+          "catalog_archived": {
+            "type": "boolean"
+          },
+          "catalog_owned": {
+            "type": "boolean"
+          },
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "home_assistant": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HomeAssistantReference"
+            },
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "item_ids": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "type": "array"
+          },
+          "location": {
+            "nullable": true,
+            "type": "string"
+          },
+          "manufacturer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "photo_sha256": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PhotoDigest"
+              }
+            ],
+            "nullable": true
+          },
+          "reorder_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EquipmentResource"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "serial": {
+            "nullable": true,
+            "type": "string"
+          },
+          "specs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Spec"
+            },
+            "type": "array"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EquipmentStatus"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "catalog_archived",
+          "catalog_owned",
+          "id",
+          "name",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "EquipmentCatalog": {
+        "additionalProperties": false,
+        "properties": {
+          "equipment": {
+            "items": {
+              "$ref": "#/components/schemas/EquipmentInput"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "equipment"
+        ],
+        "type": "object"
+      },
+      "EquipmentImport": {
+        "additionalProperties": false,
+        "properties": {
+          "archive_missing": {
+            "type": "boolean"
+          },
+          "catalog": {
+            "$ref": "#/components/schemas/EquipmentCatalog"
+          }
+        },
+        "required": [
+          "archive_missing",
+          "catalog"
+        ],
+        "type": "object"
+      },
+      "EquipmentImportAction": {
+        "enum": [
+          "create",
+          "update",
+          "archive",
+          "unchanged",
+          "conflict"
+        ],
+        "type": "string"
+      },
+      "EquipmentImportApply": {
+        "additionalProperties": false,
+        "properties": {
+          "input": {
+            "$ref": "#/components/schemas/EquipmentImport"
+          },
+          "preview_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "preview_token"
+        ],
+        "type": "object"
+      },
+      "EquipmentImportEntry": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/EquipmentImportAction"
+          },
+          "app_owned_conflict": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "missing_tasks": {
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "app_owned_conflict",
+          "id",
+          "missing_tasks"
+        ],
+        "type": "object"
+      },
+      "EquipmentImportPlan": {
+        "properties": {
+          "applicable": {
+            "type": "boolean"
+          },
+          "equipment": {
+            "items": {
+              "$ref": "#/components/schemas/EquipmentImportEntry"
+            },
+            "type": "array"
+          },
+          "missing_photos": {
+            "items": {
+              "$ref": "#/components/schemas/PhotoDigest"
+            },
+            "type": "array"
+          },
+          "preview_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "applicable",
+          "equipment",
+          "missing_photos",
+          "preview_token"
+        ],
+        "type": "object"
+      },
+      "EquipmentInput": {
+        "properties": {
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "home_assistant": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/HomeAssistantReference"
+            },
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "item_ids": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ItemId"
+            },
+            "type": "array"
+          },
+          "location": {
+            "nullable": true,
+            "type": "string"
+          },
+          "manufacturer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "photo_sha256": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PhotoDigest"
+              }
+            ],
+            "nullable": true
+          },
+          "reorder_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EquipmentResource"
+            },
+            "type": "array"
+          },
+          "serial": {
+            "nullable": true,
+            "type": "string"
+          },
+          "specs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Spec"
+            },
+            "type": "array"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EquipmentStatus"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "EquipmentResource": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ResourceKind"
+              }
+            ],
+            "default": "reference"
+          },
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "url"
+        ],
+        "type": "object"
+      },
+      "EquipmentStatus": {
+        "enum": [
+          "installed",
+          "owned",
+          "ordered",
+          "retired"
+        ],
+        "type": "string"
+      },
       "Error": {
         "description": "Error information from a response.",
         "properties": {
@@ -748,6 +1077,24 @@
         ],
         "type": "object"
       },
+      "Page_for_Equipment": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Equipment"
+            },
+            "type": "array"
+          },
+          "next_page": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "Page_for_Item": {
         "properties": {
           "items": {
@@ -783,6 +1130,9 @@
           "items"
         ],
         "type": "object"
+      },
+      "PhotoDigest": {
+        "type": "string"
       },
       "PresenceReport": {
         "additionalProperties": false,
@@ -1213,6 +1563,14 @@
         ],
         "type": "object"
       },
+      "ResourceKind": {
+        "enum": [
+          "manual",
+          "reorder",
+          "reference"
+        ],
+        "type": "string"
+      },
       "Role": {
         "enum": [
           "owner",
@@ -1565,7 +1923,7 @@
   "info": {
     "description": "Local one-off, standing and recurring maintenance tasks, owner-managed standing instructions, source-preserving migrations, completion history and durable reorder requests. Recurring tasks require a due date; instructions cannot be completed. Bearer authentication. Creates, completions, reorders and checklist changes require Idempotency-Key; item mutations require the quoted If-Match revision.",
     "title": "Maintenance API",
-    "version": "0.10.16"
+    "version": "0.11.0"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -1626,6 +1984,24 @@
     "/app.js": {
       "get": {
         "operationId": "script",
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "web"
+        ]
+      }
+    },
+    "/equipment.js": {
+      "get": {
+        "operationId": "equipment_script",
         "responses": {
           "default": {
             "content": {
@@ -1748,6 +2124,536 @@
         },
         "tags": [
           "web"
+        ]
+      }
+    },
+    "/v1/equipment": {
+      "get": {
+        "operationId": "equipment_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      },
+      "post": {
+        "operationId": "equipment_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EquipmentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
+    "/v1/equipment-imports": {
+      "post": {
+        "operationId": "equipment_import_apply",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EquipmentImportApply"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EquipmentImportPlan"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
+    "/v1/equipment-imports/preview": {
+      "post": {
+        "operationId": "equipment_import_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EquipmentImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EquipmentImportPlan"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
+    "/v1/equipment-photos/{sha256}": {
+      "put": {
+        "operationId": "equipment_photo_stage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PhotoDigest"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "resource updated"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
+    "/v1/equipment/{id}": {
+      "get": {
+        "operationId": "equipment_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      },
+      "put": {
+        "operationId": "equipment_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EquipmentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
+    "/v1/equipment/{id}/photo": {
+      "delete": {
+        "operationId": "equipment_photo_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      },
+      "get": {
+        "operationId": "equipment_photo_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      },
+      "put": {
+        "operationId": "equipment_photo_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "etag": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
+    "/v1/equipment/{id}/tasks": {
+      "get": {
+        "operationId": "equipment_tasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_Item"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
         ]
       }
     },
@@ -2455,6 +3361,68 @@
         ]
       }
     },
+    "/v1/items/{id}/equipment": {
+      "get": {
+        "operationId": "task_equipment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_Equipment"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
     "/v1/items/{id}/events": {
       "get": {
         "operationId": "item_events",
@@ -2920,6 +3888,9 @@
     }
   },
   "tags": [
+    {
+      "name": "equipment"
+    },
     {
       "name": "items"
     },
