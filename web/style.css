@@ -845,6 +845,10 @@ dialog .dialog-heading h2 {
 .equipment-toolbar label {
   margin: 0;
 }
+#equipment-search::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 .equipment-check:not([hidden]) {
   align-items: center;
   color: var(--ink);
