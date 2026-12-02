@@ -839,10 +839,23 @@ dialog .dialog-heading h2 {
   align-items: end;
   display: grid;
   gap: 12px;
-  grid-template-columns: minmax(0, 1fr) minmax(126px, 220px) auto;
+  grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
   margin-top: 14px;
 }
 .equipment-toolbar label {
+  margin: 0;
+  min-width: 0;
+}
+.equipment-toolbar select {
+  text-overflow: ellipsis;
+}
+.equipment-visibility {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  margin-top: 4px;
+}
+.equipment-visibility label {
   margin: 0;
 }
 #equipment-search::placeholder {
@@ -916,6 +929,27 @@ button.equipment-card {
   font-weight: 400;
   margin-top: 4px;
 }
+.equipment-location-issue,
+.equipment-location-note {
+  background: var(--amber-fill);
+  color: var(--amber-ink);
+}
+.equipment-location-issue {
+  border-radius: 6px;
+  font-size: 12px;
+  justify-self: start;
+  padding: 3px 6px;
+}
+.equipment-card .equipment-location-issue {
+  align-self: start;
+  margin: 8px 12px 0;
+}
+.equipment-location-note {
+  border: 1px solid var(--amber-line);
+  border-radius: 8px;
+  font-size: 14px;
+  padding: 10px 12px;
+}
 #equipment-place {
   color: var(--muted);
   font-size: 13px;
@@ -953,18 +987,23 @@ button.equipment-card {
 #equipment-back:not([hidden]) {
   margin-bottom: 16px;
 }
-.equipment-product-unit {
+.equipment-related-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.equipment-related-unit {
   border-bottom: 1px solid var(--line);
   display: grid;
   gap: 2px;
   padding: 4px 0 8px;
 }
-.equipment-product-unit button {
+.equipment-related-unit button {
   justify-self: start;
   text-align: start;
   white-space: normal;
 }
-.equipment-product-unit small {
+.equipment-related-unit small {
   color: var(--muted);
 }
 .equipment-specs {
@@ -1079,10 +1118,13 @@ button.equipment-card {
 }
 @media (max-width: 560px) {
   .equipment-toolbar {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .equipment-toolbar label:first-child {
     grid-column: 1 / -1;
+  }
+  .equipment-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .equipment-editor-row,
   .equipment-resource-editor {
@@ -1090,5 +1132,10 @@ button.equipment-card {
   }
   .equipment-editor-row > button {
     justify-self: start;
+  }
+}
+@media (max-width: 360px) {
+  .equipment-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

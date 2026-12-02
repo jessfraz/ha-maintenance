@@ -3413,17 +3413,24 @@ fn example_ha_reference(
 }
 
 fn example_registry() -> home_maintenance::home_assistant::RegistrySnapshot {
-    use home_maintenance::home_assistant::RegistryTarget;
+    use home_maintenance::home_assistant::{RegistryArea, RegistryAvailability, RegistryTarget};
     home_maintenance::home_assistant::RegistrySnapshot {
         instance_id: "example-instance".to_owned().try_into().unwrap(),
         base_url: Some("https://example.invalid".to_owned().try_into().unwrap()),
         targets: vec![
             RegistryTarget::Device {
+                area: Some(RegistryArea {
+                    id: "example_area".into(),
+                    name: "Example area".into(),
+                }),
+                availability: RegistryAvailability::Online,
                 id: "example-device".to_owned().try_into().unwrap(),
                 name: "Example device".into(),
                 disabled: false,
             },
             RegistryTarget::Entity {
+                area: None,
+                availability: Default::default(),
                 id: "example-entity".to_owned().try_into().unwrap(),
                 name: "Example measurement".into(),
                 disabled: false,
@@ -3887,6 +3894,8 @@ async fn registry_publication_validates_whole_reports_and_route_specific_size_li
     );
     let mut bad_name = snapshot.clone();
     bad_name.targets = vec![RegistryTarget::Device {
+        area: None,
+        availability: Default::default(),
         id: "example-device".to_owned().try_into().unwrap(),
         name: "example\ncontrol".into(),
         disabled: false,
@@ -3903,6 +3912,8 @@ async fn registry_publication_validates_whole_reports_and_route_specific_size_li
     );
     let targets: Vec<_> = (0..20_000)
         .map(|index| RegistryTarget::Device {
+            area: None,
+            availability: Default::default(),
             id: format!("example-{index}").try_into().unwrap(),
             name: format!("Example device {index}"),
             disabled: false,
@@ -3933,6 +3944,8 @@ async fn registry_publication_validates_whole_reports_and_route_specific_size_li
         "request body exceeded maximum size of 524288 bytes"
     );
     large.targets.push(RegistryTarget::Device {
+        area: None,
+        availability: Default::default(),
         id: "one-too-many".to_owned().try_into().unwrap(),
         name: "One too many".into(),
         disabled: false,
@@ -3944,6 +3957,8 @@ async fn registry_publication_validates_whole_reports_and_route_specific_size_li
         StatusCode::BAD_REQUEST
     );
     large.targets = vec![RegistryTarget::Device {
+        area: None,
+        availability: Default::default(),
         id: "oversized".to_owned().try_into().unwrap(),
         name: "x".repeat(8 * 1024 * 1024),
         disabled: false,

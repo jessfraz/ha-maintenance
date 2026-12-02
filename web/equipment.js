@@ -3,7 +3,7 @@ import { createImageLoader, dismissOnBackdrop, mountNavigation } from "./app-kit
 const byId = (id) => document.getElementById(id);
 const equipmentPath = (id) => `v1/equipment/${encodeURIComponent(id)}`;
 const productPath = (id) => `v1/equipment-products/${encodeURIComponent(id)}`;
-const statuses = { installed: "Installed", owned: "Owned", ordered: "Ordered", retired: "Retired" };
+const catalogFilters = ["manufacturer", "location", "category"];
 const photoEdge = 1024;
 const displayDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -56,28 +56,36 @@ function equipmentHash(kind, id) {
   return kind ? `#equipment/${kind}/${encodeURIComponent(id)}` : "#equipment";
 }
 
-function equipmentSelection() {
-  const path = location.hash.match(/^#equipment(?:\/(product|unit)\/([^/]+))?$/);
-  if (!path) return null;
-  try { return { kind: path[1], id: path[2] ? decodeURIComponent(path[2]) : null }; }
-  catch { return null; }
-}
+const selection = (kind, id, editor) => ({ view: "equipment", kind, id, editor });
 
 function countLabel(length, noun) {
   return `${length} ${noun}${length === 1 ? "" : "s"}`;
 }
 
-function retired(item) {
-  return item.catalog_archived || item.status === "retired";
+function textKey(value) {
+  return value?.trim().toLowerCase() ?? "";
 }
 
-function unitStatus(item) {
-  return item.catalog_archived ? "Archived" : statuses[item.status];
+function metadata(title, ...values) {
+  const seen = new Set(["", textKey(title)]);
+  return values.filter((value) => {
+    const key = textKey(value);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join(" · ");
 }
 
-function searchable(item, query) {
-  return [item.name, item.location, item.model, item.manufacturer, item.serial, item.category]
-    .filter(Boolean).join(" ").toLowerCase().includes(query);
+function unitIndex(records) {
+  const items = new Map(records.map((item) => [item.id, item]));
+  const components = new Map();
+  for (const item of records) {
+    if (items.has(item.part_of)) {
+      if (!components.has(item.part_of)) components.set(item.part_of, []);
+      components.get(item.part_of).push(item);
+    }
+  }
+  return { items, components };
 }
 
 function photoReader(request) {
@@ -132,11 +140,18 @@ async function normalizedPhoto(file) {
 }
 
 export function setupEquipment({
-  api, request, errorMessage, safeLink, openTask, closeTask, renderTasks,
+  api, request, errorMessage, safeLink, openTask, renderTasks,
+  routeUrl, navigate, returnTo, dismissRoute, retryRoute,
   homeAssistantLink, homeAssistantName, loadRegistry,
 }) {
   let records = [];
+  let unitsById = unitIndex(records);
+  let displayedProducts = new Map();
+  let areasByReference = new Map();
   let active = "tasks";
+  let shownRoute = null;
+  let catalogLoad = null;
+  let catalogReady = false;
   let canBrowse = false;
   let generation = 0;
   let detailGeneration = 0;
@@ -144,6 +159,7 @@ export function setupEquipment({
   let record = null;
   let detailOpener = null;
   let editorRecord = null;
+  let manufacturerOptions = [];
   let tasks = new Map();
   let registry = null;
   let editTaskIds = new Set();
@@ -158,6 +174,67 @@ export function setupEquipment({
   const editForm = byId("equipment-edit-form");
   const photoInput = byId("equipment-photo");
   const removePhoto = byId("equipment-photo-remove");
+  const locationIssueText = "Location differs";
+
+  function ownLocation(item) {
+    const areas = new Map();
+    for (const reference of item.home_assistant ?? []) {
+      const target = areasByReference.get(referenceKey(reference));
+      if (!target) continue;
+      const { id, name } = target.area;
+      const online = target.availability === "online" || areas.get(id)?.online === true;
+      areas.set(id, { name, online });
+    }
+    if (areas.size !== 1) return { name: item.location };
+    const { name, online } = areas.values().next().value;
+    const differs = online && item.location && textKey(item.location) !== textKey(name);
+    return { name, source: "Home Assistant area", differs };
+  }
+
+  function updateRegistryLocations(registry) {
+    const locations = new Map();
+    if (registry?.status === "ready") {
+      for (const target of registry.targets ?? []) {
+        if (target.area?.id && target.area.name) {
+          const key = referenceKey({ instance_id: registry.instance_id, kind: target.kind, id: target.id });
+          locations.set(key, target);
+        }
+      }
+    }
+    const changed = records.some((item) => (item.home_assistant ?? []).some((reference) => {
+      const key = referenceKey(reference);
+      const before = areasByReference.get(key);
+      const after = locations.get(key);
+      return before?.area.id !== after?.area.id || before?.area.name !== after?.area.name
+        || (before?.availability === "online") !== (after?.availability === "online");
+    }));
+    areasByReference = locations;
+    return changed;
+  }
+
+  function equipmentLocation(item) {
+    const local = ownLocation(item);
+    const parent = unitsById.items.get(item.part_of);
+    if (local.name || !parent) return local;
+    const { name } = ownLocation(parent);
+    return { name, source: name ? `Inherited from ${parent.name}` : "" };
+  }
+
+  function manufacturerChoices(selected) {
+    const select = editForm.elements.namedItem("manufacturer");
+    select.replaceChildren();
+    option(select, "", "Unknown");
+    for (const choice of manufacturerOptions) option(select, choice, choice);
+    const legacy = editorRecord?.manufacturer;
+    if (legacy && !manufacturerOptions.includes(legacy)) option(select, legacy, legacy);
+    select.value = selected || "";
+  }
+
+  function unitMetadata(item, includeModel = true) {
+    return metadata(item.name, equipmentLocation(item).name, includeModel ? item.manufacturer : null,
+      includeModel ? item.model : null, item.status === "retired" ? "Retired" : null,
+      item.catalog_archived ? "Archived" : null);
+  }
 
   function photoFrame(item, path, loader, alt, eager = false) {
     const frame = node("div", undefined, "equipment-photo-frame");
@@ -171,20 +248,17 @@ export function setupEquipment({
     return frame;
   }
 
-  function setHash(hash) {
-    const url = new URL(hash, document.baseURI);
-    history.replaceState(null, "", url.pathname + url.hash);
-  }
+  const views = byId("maintenance-views");
   const nav = mountNavigation(byId("maintenance-views"), {
     label: "Maintenance views",
     active: "tasks",
     items: [
-      { id: "tasks", label: "Tasks", href: new URL("", document.baseURI).href },
-      { id: "equipment", label: "Equipment", href: new URL("#equipment", document.baseURI).href },
+      { id: "tasks", label: "Tasks", href: routeUrl({ view: "tasks" }).href },
+      { id: "equipment", label: "Equipment", href: routeUrl({ view: "equipment" }).href },
     ],
     onNavigate(view, event) {
       event.preventDefault();
-      void showView(view, true);
+      void navigate({ view });
     },
   });
 
@@ -205,30 +279,37 @@ export function setupEquipment({
     return rows;
   }
 
-  async function showView(view, updateUrl = false) {
-    active = view;
+  function showView(view) {
     byId("dashboard").hidden = view !== "tasks";
-    byId("add").hidden = view !== "tasks";
+    byId("add").hidden = view !== "tasks" || !canBrowse;
     byId("equipment-view").hidden = view !== "equipment";
     nav.setActive(view);
-    if (updateUrl) {
-      setHash(view === "equipment" ? equipmentHash() : "");
+    if (view !== active) {
+      active = view;
+      if (view === "equipment") catalogLoad = loadCatalog();
+      else {
+        gridPhotos.reset();
+        renderTasks();
+      }
     }
-    if (view === "equipment") await loadCatalog();
-    else gridPhotos.reset();
+    return view === "equipment" ? catalogLoad : null;
   }
 
   async function loadCatalog() {
     const current = ++generation;
+    catalogReady = false;
     byId("equipment-status").textContent = "Loading equipment…";
     byId("equipment-error").textContent = "";
     byId("equipment-grid").setAttribute("aria-busy", "true");
     byId("retry-equipment").hidden = true;
     try {
-      const rows = await allPages("v1/equipment", true);
+      const [rows, registry] = await Promise.all([allPages("v1/equipment", true), loadRegistry()]);
       if (current !== generation || active !== "equipment") return;
       records = rows;
-      populateCategories();
+      catalogReady = true;
+      unitsById = unitIndex(records);
+      updateRegistryLocations(registry);
+      populateFilters();
       renderCatalog();
     } catch (error) {
       if (current !== generation) return;
@@ -240,89 +321,131 @@ export function setupEquipment({
     }
   }
 
-  function populateCategories() {
-    const select = byId("equipment-category-filter");
-    const selected = select.value;
-    const categories = [...new Set(records.map((item) => item.category).filter(Boolean))].sort();
-    const suggestions = byId("equipment-categories");
-    select.replaceChildren();
-    suggestions.replaceChildren();
-    option(select, "", "All categories");
-    for (const category of categories) {
-      option(select, category, category);
-      option(suggestions, category, category);
+  function populateFilters() {
+    for (const field of catalogFilters) {
+      const select = byId(`equipment-${field}-filter`);
+      const selected = select.value;
+      const values = new Map();
+      for (const item of records) {
+        const value = field === "location" ? equipmentLocation(item).name : item[field];
+        const key = textKey(value);
+        if (key && !values.has(key)) values.set(key, value);
+      }
+      const sorted = [...values].sort((a, b) => a[1].localeCompare(b[1]));
+      select.replaceChildren();
+      option(select, "", "All");
+      for (const [key, value] of sorted) option(select, key, value);
+      if (values.has(selected)) select.value = selected;
+      if (field === "category") {
+        const suggestions = byId("equipment-categories");
+        suggestions.replaceChildren();
+        for (const [, value] of sorted) option(suggestions, value, value);
+      }
     }
-    if (categories.includes(selected)) select.value = selected;
   }
 
   function renderCatalog() {
-    const query = byId("equipment-search").value.trim().toLowerCase();
-    const category = byId("equipment-category-filter").value;
-    const rows = visibleUnits().filter((item) => !category || item.category === category);
+    const query = textKey(byId("equipment-search").value);
+    const filters = catalogFilters.map((field) => [field, byId(`equipment-${field}-filter`).value]);
+    const filtering = filters.some(([, value]) => value);
+    const visible = records.filter(unitVisible);
+    const matchingRoots = new Set();
+    const wholeProducts = new Set();
+    const componentCounts = new Map();
+    const differingLocations = new Set();
+    for (const item of visible) {
+      const root = visibleRoot(item);
+      const location = equipmentLocation(item);
+      if (location.differs) differingLocations.add(root.id);
+      if (filters.some(([field, value]) => value && textKey(field === "location" ? location.name : item[field]) !== value)) continue;
+      const terms = [item.name, item.product?.name, location.name, item.manufacturer, item.model,
+        item.serial, item.category].filter(Boolean).join(" ");
+      if (!textKey(terms).includes(query)) continue;
+      matchingRoots.add(root.id);
+      if (item.id !== root.id) componentCounts.set(root.id, (componentCounts.get(root.id) ?? 0) + 1);
+      else if (!filtering && item.product_id) wholeProducts.add(item.product_id);
+    }
     const products = new Map();
     const cards = [];
-    for (const item of rows) {
+    for (const item of visible) {
+      if (visibleRoot(item) !== item) continue;
+      if (!matchingRoots.has(item.id) && !wholeProducts.has(item.product_id)) continue;
+      const components = componentCounts.get(item.id) ?? 0;
       if (!item.product) {
-        if (searchable(item, query)) cards.push({ item, units: null });
+        cards.push({ item, units: null, components });
         continue;
       }
-      if (!products.has(item.product.id)) products.set(item.product.id, { item: item.product, units: [] });
-      products.get(item.product.id).units.push(item);
+      if (!products.has(item.product.id)) products.set(item.product.id, { item: item.product, units: [], components: 0 });
+      const product = products.get(item.product.id);
+      product.units.push(item);
+      product.components += components;
     }
-    for (const card of products.values()) {
-      if (searchable(card.item, query) || card.units.some((unit) => searchable(unit, query))) cards.push(card);
-    }
+    displayedProducts = products;
+    cards.push(...products.values());
     cards.sort((a, b) => a.item.name.localeCompare(b.item.name));
     gridPhotos.reset();
-    byId("equipment-grid").replaceChildren(...cards.map(({ item, units }) => {
-      const trigger = button("", () => {
-        if (units) showProduct(item.id, trigger);
-        else void checkedDetail(item.id, trigger);
-      }, "equipment-card quiet");
+    byId("equipment-grid").replaceChildren(...cards.map(({ item, units, components }) => {
+      const trigger = button("", () => void navigate(selection(units ? "product" : "unit", item.id), {
+        opener: trigger,
+      }), "equipment-card quiet");
+      trigger.dataset.equipmentLink = equipmentHash(units ? "product" : "unit", item.id);
+      const match = components && (query || filtering) ? countLabel(components, "matching component") : null;
+      const retiredCount = units?.filter((unit) => !unit.catalog_archived && unit.status === "retired").length;
+      const archivedCount = units?.filter((unit) => unit.catalog_archived).length;
       const meta = units
-        ? [item.model === item.name ? null : item.model, countLabel(units.length, "unit")]
-        : [item.location, item.model, retired(item) ? unitStatus(item) : null];
+        ? metadata(item.name, item.manufacturer, item.model, countLabel(units.length, "unit"), match,
+          retiredCount ? `${retiredCount} retired` : null, archivedCount ? `${archivedCount} archived` : null)
+        : [unitMetadata(item), match].filter(Boolean).join(" · ");
       trigger.append(
         photoFrame(item, units ? productPath(item.id) : equipmentPath(item.id), gridPhotos, ""),
         node("span", item.name, "equipment-card-name"),
-        node("span", meta.filter(Boolean).join(" · "), "equipment-card-meta"),
       );
+      if (meta) trigger.append(node("span", meta, "equipment-card-meta"));
+      if ((units ?? [item]).some((unit) => differingLocations.has(unit.id))) {
+        trigger.append(node("span", locationIssueText, "equipment-location-issue"));
+      }
       return trigger;
     }));
     const units = cards.reduce((total, card) => total + (card.units?.length ?? 1), 0);
+    const components = cards.reduce((total, card) => total + card.components, 0);
+    const counts = [countLabel(cards.length, "item")];
+    if (components || products.size) counts.push(countLabel(units, "unit"));
+    if (components) counts.push(countLabel(components, "component"));
     byId("equipment-status").textContent = cards.length
-      ? (units === cards.length && !cards.some((card) => card.units)
-        ? countLabel(units, "item")
-        : `${countLabel(cards.length, "item")} · ${countLabel(units, "unit")}`)
+      ? counts.join(" · ")
       : records.length ? "No equipment matches these filters." : "No equipment added yet.";
   }
 
-  function visibleUnits() {
-    return byId("equipment-retired").checked ? records : records.filter((item) => !retired(item));
+  function unitVisible(item) {
+    if (item.catalog_archived) return byId("equipment-archived").checked;
+    return item.status !== "retired" || byId("equipment-retired").checked;
   }
 
-  async function checkedDetail(id, opener) {
-    try { await showDetail(id, opener); }
-    catch (error) { byId(detail.open ? "equipment-detail-error" : "equipment-error").textContent = errorMessage(error); }
+  function visibleRoot(item) {
+    const parent = unitsById.items.get(item.part_of);
+    return parent && unitVisible(parent) ? parent : item;
   }
 
-  async function showDetail(id, opener) {
+  async function showDetail(id, opener, routeCurrent) {
     const current = ++detailGeneration;
-    const [data, related] = await Promise.all([
+    const [data, related, registry] = await Promise.all([
       api(`${equipmentPath(id)}?include_product=true`),
       api(`${equipmentPath(id)}/tasks`),
       loadRegistry(),
     ]);
-    if (current !== detailGeneration) return;
+    if (current !== detailGeneration || !routeCurrent()) return;
+    if (updateRegistryLocations(registry)) {
+      populateFilters();
+      renderCatalog();
+    }
     record = data;
     detailOpener = opener;
     byId("equipment-detail-error").textContent = "";
     showEquipment(data, related.items);
-    openDetail("unit", id);
+    openDetail();
   }
 
-  function openDetail(kind, id) {
-    setHash(equipmentHash(kind, id));
+  function openDetail() {
     const title = byId("equipment-detail-title");
     if (!detail.open) detail.showModal();
     detail.scrollTop = 0;
@@ -343,42 +466,33 @@ export function setupEquipment({
     return { content, facts };
   }
 
-  function showProduct(id, opener) {
+  function showProduct(id, opener, selectedUnits = null) {
     const all = records.filter((item) => item.product_id === id);
     const product = all[0]?.product;
-    if (!product) {
-      byId(detail.open ? "equipment-detail-error" : "equipment-error").textContent = "Equipment model is unavailable.";
-      return;
-    }
-    const visible = visibleUnits().filter((item) => item.product_id === id);
-    const units = (visible.length ? visible : all).sort((a, b) => a.name.localeCompare(b.name));
+    if (!product) return false;
+    const visible = selectedUnits ?? all.filter(unitVisible);
+    const units = visible.length ? visible : all;
     ++detailGeneration;
     record = null;
     detailOpener = opener;
     byId("equipment-detail-error").textContent = "";
     byId("equipment-detail-title").textContent = product.name;
-    byId("equipment-place").textContent = [product.category, countLabel(units.length, "unit")].filter(Boolean).join(" · ");
+    byId("equipment-place").textContent = metadata(product.name, product.manufacturer, product.model,
+      countLabel(units.length, "unit"));
+    byId("equipment-place").removeAttribute("title");
     byId("equipment-back").hidden = true;
     byId("equipment-tasks").hidden = true;
     byId("edit-equipment").hidden = true;
     const { facts } = detailOverview(product, productPath(product.id));
-    const list = section("Units");
-    list.classList.add("equipment-product-units");
-    for (const unit of units) {
-      const row = node("div", undefined, "equipment-product-unit");
-      row.append(button(unit.name, () => void checkedDetail(unit.id, opener)));
-      const meta = [unit.location, unitStatus(unit)].filter(Boolean).join(" · ");
-      if (meta) row.append(node("small", meta));
-      list.append(row);
-    }
-    facts.append(list);
+    facts.append(relatedEquipment("Units", units, false));
     appendFacts(facts, product);
-    openDetail("product", id);
+    openDetail();
+    return true;
   }
 
   function appendFacts(facts, item) {
     const specs = [
-      ["Manufacturer", item.manufacturer], ["Model", item.model], ["Serial number", item.serial],
+      ["Category", item.category], ["Serial number", item.serial],
       ...item.specs.map((spec) => [spec.label, spec.value]),
     ].filter(([, value]) => value);
     const manual = section("Manuals and references");
@@ -412,16 +526,42 @@ export function setupEquipment({
     }
   }
 
+  function relatedEquipment(title, units, includeModel = true) {
+    const group = section(title);
+    const list = node("ul", undefined, "equipment-related-list");
+    for (const unit of [...units].sort((a, b) => a.name.localeCompare(b.name))) {
+      const row = node("li", undefined, "equipment-related-unit");
+      row.append(button(unit.name, () => void navigate(selection("unit", unit.id))));
+      const meta = unitMetadata(unit, includeModel);
+      if (meta) row.append(node("small", meta));
+      if (equipmentLocation(unit).differs) row.append(node("span", locationIssueText, "equipment-location-issue"));
+      list.append(row);
+    }
+    group.append(list);
+    return group;
+  }
+
   function showEquipment(item, related) {
     byId("equipment-detail-title").textContent = item.name;
-    byId("equipment-place").textContent = [item.location, item.category, unitStatus(item)].filter(Boolean).join(" · ");
+    byId("equipment-place").textContent = unitMetadata(item);
+    const { name, source, differs } = equipmentLocation(item);
+    if (source) byId("equipment-place").title = source;
+    else byId("equipment-place").removeAttribute("title");
     const back = byId("equipment-back");
     back.hidden = !item.product;
     back.textContent = item.product ? `‹ ${item.product.name}` : "";
     const { content, facts } = detailOverview(item, equipmentPath(item.id));
     byId("edit-equipment").hidden = item.catalog_owned;
     byId("equipment-tasks").hidden = false;
+    if (differs) {
+      facts.append(node("p", `Home Assistant area is ${name}. Catalog location is ${item.location}.`,
+        "equipment-location-note"));
+    }
     appendFacts(facts, item);
+    const parent = unitsById.items.get(item.part_of);
+    if (parent) content.append(relatedEquipment("Part of", [parent]));
+    const parts = unitsById.components.get(item.id)?.filter(unitVisible);
+    if (parts?.length) content.append(relatedEquipment("Components", parts));
     if (item.catalog_owned) facts.append(node("p", "Synced from the equipment catalog. Edit it in the catalog source.", "muted"));
     if (item.home_assistant.length) {
       const targets = section("Home Assistant references");
@@ -439,10 +579,7 @@ export function setupEquipment({
     if (!related.length) links.append(node("p", "No tasks linked.", "muted"));
     for (const task of related) {
       const entry = node("div", undefined, "equipment-linked-task");
-      entry.append(button(task.summary, () => {
-        detail.close();
-        void openTask(task.id);
-      }));
+      entry.append(button(task.summary, () => void openTask(task.id)));
       if (!task.archived && task.occurrence?.due)
         entry.append(node("small", `Due ${displayDate.format(new Date(`${task.occurrence.due}T00:00:00`))}`));
       else if (task.last_completion?.completed_at)
@@ -460,11 +597,8 @@ export function setupEquipment({
       const linked = await allPages(`v1/items/${encodeURIComponent(id)}/equipment`);
       if (current !== taskGeneration || !linked.length) return;
       target.append(node("h3", "Equipment"));
-      for (const item of linked) target.append(button(item.name, async () => {
-        closeTask();
-        await showView("equipment", true);
-        void checkedDetail(item.id, byId("equipment-title"));
-      }));
+      for (const item of linked) target.append(button(item.name,
+        () => void navigate(selection("unit", item.id))));
       target.hidden = false;
     } catch {
       if (current !== taskGeneration) return;
@@ -590,8 +724,10 @@ export function setupEquipment({
     byId("equipment-photo-remove-option").hidden = !item?.photo_sha256;
     byId("equipment-edit-title").textContent = item ? "Edit equipment" : "Add equipment";
     byId("equipment-edit-error").textContent = "";
-    for (const name of ["name", "location", "category", "manufacturer", "model", "serial", "status", "reorder_url"])
+    for (const name of ["name", "location", "category", "model", "serial", "reorder_url"])
       editForm.elements.namedItem(name).value = item?.[name] ?? "";
+    manufacturerChoices(item?.manufacturer);
+    editForm.elements.namedItem("status").value = item?.status === "retired" ? "retired" : "current";
     byId("equipment-spec-rows").replaceChildren();
     for (const spec of item?.specs ?? []) addSpec(spec);
     byId("equipment-resource-rows").replaceChildren();
@@ -606,7 +742,7 @@ export function setupEquipment({
     editor.showModal();
     const [taskResult, registryResult] = await Promise.allSettled([
       allPages("v1/items"),
-      api("v1/home-assistant/registry"),
+      loadRegistry(),
     ]);
     if (!editor.open || editorRecord !== item) return;
     if (taskResult.status === "fulfilled") tasks = new Map(taskResult.value.map((task) => [task.id, task]));
@@ -618,6 +754,7 @@ export function setupEquipment({
   async function saveEquipment(event) {
     event.preventDefault();
     if (editorBusy) return;
+    const savingRoute = shownRoute;
     const original = editorRecord;
     const data = new FormData(editForm);
     const value = (key) => data.get(key)?.trim() || null;
@@ -654,9 +791,12 @@ export function setupEquipment({
       const headers = original ? revision(original) : { "Idempotency-Key": createAttempt.key };
       await api(path, { method: original ? "PUT" : "POST", headers, body: JSON.stringify({ id, ...fields }) });
       createAttempt = null;
-      editor.close();
-      await loadCatalog();
-      await showDetail(id, detailOpener);
+      if (active === "equipment") await (catalogLoad = loadCatalog());
+      if (shownRoute === savingRoute) {
+        record = null;
+        if (original) returnTo(selection("unit", id));
+        else await navigate(selection("unit", id), { replace: true, opener: detailOpener });
+      }
     } catch (error) {
       byId(editor.open ? "equipment-edit-error" : "equipment-error").textContent = errorMessage(error);
     } finally {
@@ -665,27 +805,36 @@ export function setupEquipment({
     }
   }
 
-  detail.addEventListener("close", () => {
+  function closeDetail(restoreFocus = false) {
     ++detailGeneration;
     detailPhotos.reset();
     record = null;
-    if (equipmentSelection()?.kind) setHash(equipmentHash());
-    if (!byId("detail").open) {
-      const target = detailOpener?.isConnected ? detailOpener : byId("equipment-title");
+    const wasOpen = detail.open;
+    detail.close();
+    if (wasOpen && restoreFocus) {
+      const link = detailOpener?.dataset.equipmentLink;
+      const replacement = link && [...byId("equipment-grid").children]
+        .find((card) => card.dataset.equipmentLink === link);
+      const target = detailOpener?.isConnected ? detailOpener : replacement || byId("equipment-title");
       target.focus();
     }
-  });
+  }
+
+  function closeEditor() { if (!editorBusy) dismissRoute(); }
   for (const id of ["close-equipment-editor", "cancel-equipment-editor"])
-    byId(id).addEventListener("click", () => { if (!editorBusy) editor.close(); });
-  editor.addEventListener("cancel", (event) => { if (editorBusy) event.preventDefault(); });
-  dismissOnBackdrop(detail, () => detail.close());
-  dismissOnBackdrop(editor, () => { if (!editorBusy) editor.close(); });
-  byId("close-equipment-detail").addEventListener("click", () => detail.close());
+    byId(id).addEventListener("click", closeEditor);
+  editor.addEventListener("cancel", (event) => { event.preventDefault(); closeEditor(); });
+  detail.addEventListener("cancel", (event) => { event.preventDefault(); dismissRoute(); });
+  dismissOnBackdrop(detail, dismissRoute);
+  dismissOnBackdrop(editor, closeEditor);
+  byId("close-equipment-detail").addEventListener("click", dismissRoute);
   byId("equipment-back").addEventListener("click", () => {
-    if (record?.product_id) showProduct(record.product_id, detailOpener);
+    if (record?.product_id) returnTo(selection("product", record.product_id));
   });
-  byId("add-equipment").addEventListener("click", () => void openEditor());
-  byId("edit-equipment").addEventListener("click", () => { if (record) void openEditor(record); });
+  byId("add-equipment").addEventListener("click", () => void navigate(selection(null, null, "new")));
+  byId("edit-equipment").addEventListener("click", () => {
+    if (record) void navigate(selection("unit", record.id, "edit"));
+  });
   byId("equipment-task-search").addEventListener("input", renderTaskPicker);
   byId("equipment-ha-search").addEventListener("input", renderReferencePicker);
   for (const id of ["equipment-task-search", "equipment-ha-search"])
@@ -698,27 +847,55 @@ export function setupEquipment({
     if (removePhoto.checked) photoInput.value = "";
   });
   byId("equipment-search").addEventListener("input", renderCatalog);
-  byId("equipment-category-filter").addEventListener("change", renderCatalog);
-  byId("equipment-retired").addEventListener("change", renderCatalog);
-  byId("retry-equipment").addEventListener("click", () => void loadCatalog());
-  async function restoreSelection() {
-    const selection = equipmentSelection();
-    if (!canBrowse || !selection) return;
-    await showView("equipment");
-    if (selection.kind === "product") showProduct(selection.id, byId("equipment-title"));
-    else if (selection.kind === "unit") await checkedDetail(selection.id, byId("equipment-title"));
-    else if (detail.open) detail.close();
+  for (const field of catalogFilters)
+    byId(`equipment-${field}-filter`).addEventListener("change", renderCatalog);
+  for (const id of ["equipment-retired", "equipment-archived"])
+    byId(id).addEventListener("change", renderCatalog);
+  byId("retry-equipment").addEventListener("click", () => {
+    catalogLoad = loadCatalog();
+    void retryRoute();
+  });
+
+  async function showRoute(route, opener, current) {
+    const previous = shownRoute;
+    shownRoute = route;
+    if (route !== previous && editor.open) editor.close();
+    await showView(route.view);
+    if (!current()) return;
+    if (route.view === "tasks" || !route.id) closeDetail(route.view === "equipment");
+    if (route.view !== "equipment") return;
+
+    const origin = opener ?? (detail.open ? detailOpener : byId("equipment-title"));
+    if (route.kind === "product") {
+      const selected = displayedProducts.get(route.id)?.units;
+      if (!showProduct(route.id, origin, selected)) {
+        closeDetail(true);
+        if (catalogReady) return "missing";
+      }
+    } else if (route.kind === "unit" && (!detail.open || record?.id !== route.id)) {
+      await showDetail(route.id, origin, current);
+    }
+    if (!current() || !route.editor) return;
+    if (route.editor === "edit" && record?.catalog_owned) return "catalog-owned";
+    await openEditor(route.id ? record : null);
   }
-  window.addEventListener("hashchange", () => void restoreSelection());
+
   return {
-    async connect(admin) {
+    connect(admin) {
       canBrowse = admin;
-      if (!admin) return;
-      byId("maintenance-views").hidden = false;
-      await restoreSelection();
+      views.hidden = !admin;
     },
     clearTask,
+    setManufacturerOptions(values) {
+      manufacturerOptions = values ?? [];
+      manufacturerChoices(editForm.elements.namedItem("manufacturer").value);
+    },
+    showRoute,
     taskEquipment,
-    showTasks() { void showView("tasks", true); renderTasks(); },
+    updateLinks() {
+      const [tasks, equipment] = views.querySelectorAll("a");
+      tasks.href = routeUrl({ view: "tasks" }).href;
+      equipment.href = routeUrl({ view: "equipment" }).href;
+    },
   };
 }

@@ -5,10 +5,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    equipment::attributes::{EquipmentStatus, Manufacturer},
     error::Error,
     home_assistant::HomeAssistantReference,
     models::{ItemId, Spec, text, url},
 };
+
+pub mod attributes;
+pub mod source;
 
 pub const MAX_PHOTO_BYTES: usize = 5 * 1024 * 1024;
 pub(crate) const MAX_PHOTO_EDGE: u32 = 1024;
@@ -72,13 +76,29 @@ impl AsRef<str> for PhotoDigest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EquipmentStatus {
-    Installed,
-    Owned,
-    Ordered,
-    Retired,
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+pub struct EquipmentLocation(String);
+
+impl TryFrom<String> for EquipmentLocation {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        text(&value, 200)?;
+        Ok(Self(value))
+    }
+}
+
+impl From<EquipmentLocation> for String {
+    fn from(location: EquipmentLocation) -> Self {
+        location.0
+    }
+}
+
+impl AsRef<str> for EquipmentLocation {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,27 +112,34 @@ pub enum ResourceKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EquipmentResource {
+#[schemars(rename = "EquipmentResource")]
+pub struct EquipmentResource<Link = String> {
     #[serde(default)]
     pub kind: ResourceKind,
     pub label: String,
-    pub url: String,
+    pub url: Link,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct EquipmentDetails {
+#[schemars(rename = "EquipmentDetails", bound = "Link: JsonSchema + Serialize")]
+#[serde(bound(deserialize = "Link: Deserialize<'de>"))]
+pub struct EquipmentDetails<Link = String> {
     pub name: String,
     pub category: Option<String>,
-    pub location: Option<String>,
-    pub manufacturer: Option<String>,
+    pub location: Option<EquipmentLocation>,
+    pub manufacturer: Option<Manufacturer>,
     pub model: Option<String>,
     pub serial: Option<String>,
-    pub status: Option<EquipmentStatus>,
+    #[serde(default, deserialize_with = "EquipmentStatus::deserialize_nullable")]
+    pub status: EquipmentStatus,
+    /// This unit's physical parent in the equipment catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<EquipmentId>,
     #[serde(default)]
     pub specs: Vec<Spec>,
     #[serde(default)]
-    pub resources: Vec<EquipmentResource>,
-    pub reorder_url: Option<String>,
+    pub resources: Vec<EquipmentResource<Link>>,
+    pub reorder_url: Option<Link>,
     #[serde(default)]
     pub home_assistant: Vec<HomeAssistantReference>,
 }
@@ -120,15 +147,9 @@ pub struct EquipmentDetails {
 impl EquipmentDetails {
     fn validate(&self) -> Result<(), Error> {
         text(&self.name, 200)?;
-        for value in [
-            &self.category,
-            &self.location,
-            &self.manufacturer,
-            &self.model,
-            &self.serial,
-        ]
-        .into_iter()
-        .flatten()
+        for value in [&self.category, &self.model, &self.serial]
+            .into_iter()
+            .flatten()
         {
             text(value, 200)?;
         }
@@ -143,6 +164,13 @@ impl EquipmentDetails {
             ));
         }
         validate_resources(&self.specs, &self.resources, self.reorder_url.as_deref())
+    }
+
+    pub(crate) fn validate_manufacturer(&self) -> Result<(), Error> {
+        if let Some(manufacturer) = &self.manufacturer {
+            manufacturer.validate_known()?;
+        }
+        Ok(())
     }
 }
 
@@ -172,28 +200,30 @@ fn validate_resources(
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EquipmentProduct {
+#[serde(bound(deserialize = "Link: Deserialize<'de>"))]
+#[schemars(rename = "EquipmentProduct", bound = "Link: JsonSchema + Serialize")]
+pub struct EquipmentProduct<Link = String> {
     pub id: EquipmentProductId,
     pub name: String,
     pub category: Option<String>,
-    pub manufacturer: Option<String>,
+    pub manufacturer: Option<Manufacturer>,
     pub model: Option<String>,
     #[serde(default)]
     pub specs: Vec<Spec>,
     #[serde(default)]
-    pub resources: Vec<EquipmentResource>,
-    pub reorder_url: Option<String>,
+    pub resources: Vec<EquipmentResource<Link>>,
+    pub reorder_url: Option<Link>,
     pub photo_sha256: Option<PhotoDigest>,
 }
 
 impl EquipmentProduct {
     fn validate(&self) -> Result<(), Error> {
         text(&self.name, 200)?;
-        for field in [&self.category, &self.manufacturer, &self.model]
-            .into_iter()
-            .flatten()
-        {
+        for field in [&self.category, &self.model].into_iter().flatten() {
             text(field, 200)?;
+        }
+        if let Some(manufacturer) = &self.manufacturer {
+            manufacturer.validate_known()?;
         }
         validate_resources(&self.specs, &self.resources, self.reorder_url.as_deref())
     }
@@ -201,31 +231,37 @@ impl EquipmentProduct {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EquipmentOverrides {
+#[schemars(rename = "EquipmentOverrides")]
+pub struct EquipmentOverrides<Link = String> {
     pub specs: Option<Vec<Spec>>,
-    pub resources: Option<Vec<EquipmentResource>>,
-    pub reorder_url: Option<String>,
+    pub resources: Option<Vec<EquipmentResource<Link>>>,
+    pub reorder_url: Option<Link>,
     pub photo_sha256: Option<PhotoDigest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EquipmentInput {
+#[serde(bound(deserialize = "Link: Deserialize<'de>"))]
+#[schemars(rename = "EquipmentInput", bound = "Link: JsonSchema + Serialize")]
+pub struct EquipmentInput<Link = String> {
     pub id: EquipmentId,
     #[serde(flatten)]
-    pub details: EquipmentDetails,
+    pub details: EquipmentDetails<Link>,
     #[serde(default)]
     pub item_ids: Vec<ItemId>,
     pub photo_sha256: Option<PhotoDigest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_id: Option<EquipmentProductId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overrides: Option<EquipmentOverrides>,
+    pub overrides: Option<EquipmentOverrides<Link>>,
 }
 
 impl EquipmentInput {
     pub fn validate(&mut self) -> Result<(), Error> {
         self.details.validate()?;
+        if self.details.part_of.as_ref() == Some(&self.id) {
+            return Err(Error::Invalid("equipment cannot be its own parent"));
+        }
         if self.item_ids.len() > 100 {
             return Err(Error::Invalid("equipment permits at most 100 linked tasks"));
         }
@@ -314,10 +350,11 @@ impl EquipmentCatalog {
             product.validate()?;
         }
         let mut used_products = BTreeSet::new();
-        let mut ids = BTreeSet::new();
+        let mut parents = BTreeMap::new();
         for input in &mut self.equipment {
             input.validate()?;
-            if !ids.insert(input.id.clone()) {
+            input.details.validate_manufacturer()?;
+            if parents.insert(&input.id, &input.details.part_of).is_some() {
                 return Err(Error::Invalid("equipment import contains a repeated ID"));
             }
             if let Some(id) = &input.product_id {
@@ -349,6 +386,19 @@ impl EquipmentCatalog {
                 used_products.insert(id.clone());
             } else if input.overrides.is_some() {
                 return Err(Error::Invalid("equipment overrides require a product ID"));
+            }
+        }
+        for parent in parents.values().filter_map(|parent| parent.as_ref()) {
+            match parents.get(parent) {
+                None => {
+                    return Err(Error::Invalid(
+                        "an equipment parent is missing from the catalog",
+                    ));
+                }
+                Some(parent) if parent.is_some() => {
+                    return Err(Error::Invalid("equipment groups cannot be nested"));
+                }
+                Some(_) => {}
             }
         }
         if used_products.len() != self.products.len() {

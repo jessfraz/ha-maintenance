@@ -139,35 +139,53 @@ fetch vendor links or purchase anything.
 
 Use a private catalog such as the shape in
 [`config/equipment.example.json`](../config/equipment.example.json).
-An equipment record has a permanent lowercase ID and a name. Optional details
-include location, category, manufacturer, model, serial, and status (installed,
-owned, ordered, or retired). Mark resource links as `manual`, `reorder`,
-or `reference`. `item_ids` references existing maintenance tasks. The same
-equipment can link multiple tasks and one task can service multiple items.
+An equipment record has a permanent lowercase ID and a name. Equipment is
+current by default. Set `"status": "retired"` to keep its history after it
+leaves service. Older `installed`, `ordered`, and `owned` values read as
+`current`. Upgrade the CLI before syncing a catalog to a 0.13 service.
+
+Choose a manufacturer from `equipment_manufacturers` in `ha-maintenance system`.
+Declare optional catalog locations once in `locations`. A linked device's
+Home Assistant area supplies its displayed location. A saved location covers
+planned installations and equipment without an assigned area. The equipment
+view flags discrepancies when the linked device reports that it is online.
+`item_ids` links a physical unit to its maintenance tasks.
 
 To group physical units of the same model and variant, define the product once
 in `products` and reference its stable ID from each unit.
 
 ```json
 {
+  "locations": ["Workshop", "Studio"],
+  "links": [
+    { "id": "filter-order", "url": "https://example.com/filters/ac-200" }
+  ],
   "products": [
     {
       "id": "example-air-cleaner",
       "name": "Example air cleaner",
-      "manufacturer": "Example Works",
+      "manufacturer": "Honeywell",
       "model": "AC-200",
       "category": "Air treatment",
       "resources": [
-        { "kind": "reorder", "label": "Replacement filter", "url": "https://example.com/filters/ac-200" }
+        { "kind": "reorder", "label": "Replacement filter", "url": { "ref": "filter-order" } }
       ]
     }
   ],
   "equipment": [
     { "id": "cleaner-one", "name": "Workshop cleaner", "product_id": "example-air-cleaner", "location": "Workshop" },
-    { "id": "cleaner-two", "name": "Studio cleaner", "product_id": "example-air-cleaner", "location": "Studio" }
+    { "id": "cleaner-two", "name": "Studio cleaner", "product_id": "example-air-cleaner", "location": "Studio" },
+    { "id": "monitor", "name": "Filter monitor", "part_of": "cleaner-one" }
   ]
 }
 ```
+
+Use `part_of` for components of a physical installation. Each component keeps
+its own model, photo, and service history; the parent card opens the assembly.
+If a component has no location of its own, it inherits its parent's location.
+A named link can appear in several resources with different labels or kinds
+(`manual`, `reorder`, or `reference`), or in `reorder_url`. The CLI resolves
+the URL at import. An inline URL remains valid for a one-off resource.
 
 A product owns its name, model, photos, specifications, manuals and reorder
 links. Units retain their IDs, names, locations, serial numbers, status,

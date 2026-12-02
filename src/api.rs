@@ -17,6 +17,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::{
+    equipment::attributes::{KnownManufacturer, Manufacturer},
     home_assistant::{Registry, RegistryCatalog, RegistryReport},
     installation::{Installation, InstallationReport, PresenceReport},
     models::{
@@ -676,6 +677,8 @@ pub struct System {
     pub credential_role: Role,
     pub integration_connected: bool,
     pub can_manage_instructions: bool,
+    #[serde(default)]
+    pub equipment_manufacturers: Vec<Manufacturer>,
 }
 #[endpoint {method=GET,path="/v1/system",tags=["system"]}]
 async fn system(
@@ -688,6 +691,11 @@ async fn system(
         credential_role: principal.role,
         integration_connected: report.integration_connected,
         can_manage_instructions: principal.is_owner,
+        equipment_manufacturers: KnownManufacturer::ALL
+            .iter()
+            .copied()
+            .map(Manufacturer::from)
+            .collect(),
     }))
 }
 #[endpoint {method=GET,path="/v1/installation",tags=["system"]}]

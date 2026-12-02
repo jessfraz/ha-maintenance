@@ -17,7 +17,8 @@ use home_maintenance::{
     api::{self, Context},
     equipment::{
         Equipment, EquipmentCatalog, EquipmentImport, EquipmentImportAction, EquipmentImportApply,
-        EquipmentImportPlan, EquipmentOverrides, EquipmentProduct, photo_digest,
+        EquipmentImportPlan, EquipmentOverrides, EquipmentProduct, EquipmentResource, ResourceKind,
+        photo_digest,
     },
     models::{
         Completion, CreateItem, ImportCatalog, Item, Migration, MigrationReport, Page, Reorder,
@@ -165,11 +166,151 @@ impl Service {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn equipment_catalog_source_resolves_links_and_preserves_physical_units() {
+    #[derive(Deserialize)]
+    struct UnitView {
+        id: String,
+        location: String,
+        status: String,
+        part_of: Option<String>,
+        reorder_url: String,
+        resources: Vec<EquipmentResource>,
+        catalog_archived: bool,
+    }
+
+    const SHARED: &str = "https://example.com/equipment-guide";
+    let catalog = r#"{
+        "locations": ["Example Room", "Example Closet"],
+        "equipment": [
+            {"id":"example-core","name":"Example core","location":"Example Closet",
+             "part_of":"example-system","product_id":"example-assembly","status":"owned",
+             "overrides":{"resources":[{"kind":"reference","label":"Individual notes","url":{"ref":"shared"}}],
+                          "reorder_url":{"ref":"shared"}}},
+            {"id":"example-system","name":"Example system","location":"Example Room",
+             "resources":[{"kind":"manual","label":"System manual","url":{"ref":"shared"}}],
+             "reorder_url":{"ref":"shared"}}
+        ],
+        "products": [
+            {"id":"example-assembly","name":"Example assembly","manufacturer":"Honeywell",
+             "resources":[{"kind":"manual","label":"Assembly instructions","url":{"ref":"shared"}}],
+             "reorder_url":{"ref":"shared"}}
+        ],
+        "links": [{"id":"shared","url":"https://example.com/equipment-guide"}]
+    }"#;
+    let directory = tempfile::tempdir().unwrap();
+    let catalog_file = directory.path().join("equipment.json");
+    fs::write(&catalog_file, catalog).unwrap();
+    let file = catalog_file.to_str().unwrap();
+    let service = Service::new().await;
+    success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        200,
+    );
+    let service = service.restart().await;
+    let repeated = success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        200,
+    )
+    .body;
+    assert_eq!(repeated.equipment.len(), 2);
+    assert!(
+        repeated
+            .equipment
+            .iter()
+            .all(|entry| entry.action == EquipmentImportAction::Unchanged
+                && entry.revision == Some(1))
+    );
+
+    let child =
+        success::<UnitView>(service.call(&["equipment", "get", "example-core"], ""), 200).body;
+    assert_eq!(child.id, "example-core");
+    assert_eq!(child.part_of.as_deref(), Some("example-system"));
+    assert_eq!(child.location, "Example Closet");
+    assert_eq!(child.status, "current");
+    assert_eq!(child.reorder_url, SHARED);
+    assert_eq!(
+        child.resources,
+        [EquipmentResource {
+            kind: ResourceKind::Reference,
+            label: "Individual notes".into(),
+            url: SHARED.into(),
+        }]
+    );
+    let parent = success::<UnitView>(
+        service.call(&["equipment", "get", "example-system"], ""),
+        200,
+    )
+    .body;
+    assert!(parent.part_of.is_none());
+    assert_eq!(parent.location, "Example Room");
+    assert_eq!(parent.status, "current");
+    assert_eq!(parent.reorder_url, SHARED);
+    assert_eq!(
+        parent.resources,
+        [EquipmentResource {
+            kind: ResourceKind::Manual,
+            label: "System manual".into(),
+            url: SHARED.into(),
+        }]
+    );
+    let grouped = success::<Equipment>(
+        service.call(
+            &["equipment", "get", "example-core", "--include-product"],
+            "",
+        ),
+        200,
+    )
+    .body;
+    let product = grouped.product.unwrap();
+    assert_eq!(product.reorder_url.as_deref(), Some(SHARED));
+    assert_eq!(product.resources[0].url, SHARED);
+
+    fs::write(&catalog_file, r#"{"equipment":[
+        {"id":"example-system","name":"Example system","location":"Example Room","part_of":"example-bundle"},
+        {"id":"example-bundle","name":"Example bundle","location":"Example Room"}
+    ]}"#).unwrap();
+    failure(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        Some(400),
+        "invalid_input",
+    );
+
+    let plan = success::<EquipmentImportPlan>(
+        service.call(
+            &["equipment", "sync", "--input", file, "--archive-missing"],
+            "",
+        ),
+        200,
+    )
+    .body;
+    assert!(
+        plan.equipment
+            .iter()
+            .any(|entry| entry.id.as_ref() == "example-core"
+                && entry.action == EquipmentImportAction::Archive)
+    );
+    let archived_child =
+        success::<UnitView>(service.call(&["equipment", "get", "example-core"], ""), 200).body;
+    assert!(archived_child.catalog_archived);
+    assert_eq!(archived_child.part_of.as_deref(), Some("example-system"));
+    let regrouped_parent = success::<Equipment>(
+        service.call(&["equipment", "get", "example-system"], ""),
+        200,
+    )
+    .body;
+    assert_eq!(regrouped_parent.revision, 2);
+    service.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn equipment_product_upgrade_preserves_units_on_each_page_and_after_restart() {
     let mut legacy: EquipmentCatalog =
         serde_json::from_str(include_str!("../config/equipment.example.json")).unwrap();
     legacy.equipment[0].details.name = "First cleaner".into();
     legacy.equipment[0].details.serial = Some("example-01".into());
+    let known_manufacturer = legacy.equipment[0].details.manufacturer.take();
+    legacy.equipment[0].details.manufacturer =
+        Some(serde_json::from_str(r#""Historical example brand""#).unwrap());
     let database = tempfile::tempdir().unwrap();
     let v1_migrations = tempfile::tempdir().unwrap();
     let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
@@ -208,6 +349,11 @@ async fn equipment_product_upgrade_preserves_units_on_each_page_and_after_restar
     .body;
     assert_eq!(prior.revision, 7);
     assert_eq!(prior.input, legacy.equipment[0]);
+    assert_eq!(
+        prior.input.details.manufacturer.unwrap().as_ref(),
+        "Historical example brand"
+    );
+    legacy.equipment[0].details.manufacturer = known_manufacturer;
 
     let task = success::<Item>(
         service.call(
@@ -222,7 +368,7 @@ async fn equipment_product_upgrade_preserves_units_on_each_page_and_after_restar
     other.id = "example-second-cleaner".to_owned().try_into().unwrap();
     other.details.name = "Second cleaner".into();
     other.details.serial = Some("example-02".into());
-    other.details.location = Some("Example upper room".into());
+    other.details.location = Some("Example upper room".to_owned().try_into().unwrap());
     other.item_ids.clear();
     legacy.equipment.push(other);
     let directory = tempfile::tempdir().unwrap();
@@ -570,7 +716,8 @@ async fn equipment_sync_owns_only_catalog_rows_and_reuses_shared_photos() {
     );
 
     let second = catalog.equipment.pop().unwrap();
-    catalog.equipment[0].details.location = Some("Example utility room".into());
+    catalog.equipment[0].details.location =
+        Some("Example utility room".to_owned().try_into().unwrap());
     std::fs::write(&catalog_file, json(&catalog)).unwrap();
     let moved = success::<EquipmentImportPlan>(
         service.call(&["equipment", "sync", "--input", file], ""),

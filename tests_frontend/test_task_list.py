@@ -110,11 +110,12 @@ async def browser(socket_enabled: None) -> AsyncIterator[Browser]:
 
 
 @pytest.fixture
-async def card(browser: Browser) -> AsyncIterator[TaskCard]:
+async def card(browser: Browser, unused_tcp_port: int) -> AsyncIterator[TaskCard]:
+    origin = f"http://127.0.0.1:{unused_tcp_port}/"
     page = await browser.new_page()
     await page.clock.install()
     await page.route(
-        "http://maintenance.test/",
+        origin,
         lambda route: route.fulfill(
             content_type="text/html",
             body="""<!doctype html><style>
@@ -126,7 +127,7 @@ async def card(browser: Browser) -> AsyncIterator[TaskCard]:
     )
     task_card = TaskCard(page)
     await page.route("**/api/home_maintenance/card?*", task_card.handle)
-    await page.goto("http://maintenance.test/")
+    await page.goto(origin)
     await page.add_script_tag(path=CARD_SCRIPT)
     yield task_card
     await page.close()
