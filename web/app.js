@@ -1,7 +1,7 @@
 "use strict";
 
 import { shell } from "./shell.js";
-import { dismissOnBackdrop, setNotice } from "./app-kit.js";
+import { createAppNavigation, dismissOnBackdrop, setNotice } from "./app-kit.js";
 import { setupEquipment } from "./equipment.js";
 
 const byId = (id) => document.getElementById(id);
@@ -24,7 +24,6 @@ let historyRequest = 0;
 let editorBusy = false;
 let editorIdTouched = false;
 let createRequest = null;
-let parentPrefix = null;
 let routesReady = false;
 let activeRoute = null;
 let routeGeneration = 0;
@@ -249,55 +248,30 @@ function panelPath(route) {
   return `/equipment${route.id ? `/${route.kind}/${encodeURIComponent(route.id)}` : ""}${route.editor ? "/edit" : ""}`;
 }
 
-function innerUrl(route) {
-  if (route.view === "equipment" || route.editor === "new")
-    return new URL(`#${panelPath(route).slice(1)}`, base);
-  return new URL(route.id ? itemPath(route.id) + (route.editor ? "#edit" : "") : "", base);
-}
-
-function routeFromLocation() {
-  if (!location.pathname.startsWith(base.pathname)) return null;
-  const page = location.pathname.slice(base.pathname.length);
-  if (!page) return routeFor(location.hash.slice(1));
-  if (!location.hash) return routeFor(page);
-  return location.hash === "#edit" ? routeFor(`${page.replace(/\/$/, "")}/edit`) : null;
-}
-
-function routeUrl(route) {
-  return parentPrefix ? new URL(parentPrefix + panelPath(route), location.origin) : innerUrl(route);
-}
-
-function address(url) { return url.pathname + url.hash; }
-
-function reflectRoute(route, replace, state = null) {
-  const next = address(innerUrl(route));
-  if (next !== location.pathname + location.hash)
-    history[replace ? "replaceState" : "pushState"](state, "", next);
-}
-
-function navigate(route, { replace = false, opener } = {}) {
-  const owner = parentPrefix ? window.parent : window;
-  const destination = address(routeUrl(route));
-  const previous = owner.location.pathname + owner.location.hash;
-  const priorRoute = parentPrefix ? routeFor(owner.location.pathname.slice(parentPrefix.length)) : routeFromLocation();
-  if (parentPrefix) reflectRoute(route, true);
-  if (destination !== previous) {
-    const previousKey = replace ? owner.history.state?.maintenanceFrom : priorRoute && panelPath(priorRoute);
-    const state = { maintenanceFrom: typeof previousKey === "string" && routeFor(previousKey) ? previousKey : null };
-    // The outer HA router owns the history stack when the add-on runs in its panel.
-    if (parentPrefix) owner.postMessage({
-      type: "home-assistant/navigate", path: destination, options: { replace, data: state },
-    }, location.origin);
-    else reflectRoute(route, replace, state);
-  }
-  return showRoute(route, opener);
-}
-
-function returnTo(route) {
-  const owner = parentPrefix ? window.parent : window;
-  if (owner.history.state?.maintenanceFrom === panelPath(route)) owner.history.back();
-  else void navigate(route, { replace: true });
-}
+const navigation = createAppNavigation({
+  scope: "maintenance", base, parse: routeFor, format: panelPath,
+  fallback: (path) => path.startsWith("/equipment") ? equipmentList : taskList,
+  readLocal: (url) => {
+    if (!url.pathname.startsWith(base.pathname)) return "/";
+    const page = url.pathname.slice(base.pathname.length);
+    if (!page) return `/${url.hash.slice(1)}`;
+    if (!url.hash) return `/${page}`;
+    return url.hash === "#edit" ? `/${page.replace(/\/$/, "")}/edit` : "/";
+  },
+  writeLocal: (path) => {
+    const route = routeFor(path);
+    if (route.view === "equipment" || (route.editor === "new" && !route.id))
+      return new URL(`#${path.slice(1)}`, base);
+    return new URL(route.id ? itemPath(route.id) + (route.editor ? "#edit" : "") : "", base);
+  },
+  render: showRoute,
+  onHostChange: () => {
+    byId("home").href = routeUrl(taskList).href;
+    equipment.updateLinks();
+    if (connected) renderList();
+  },
+});
+const { url: routeUrl, go: navigate, backTo: returnTo } = navigation;
 
 function dismissalRoute(route) {
   if (route.view === "equipment")
@@ -370,13 +344,13 @@ function haReferenceLink(reference) {
       "more-info-entity-id": target.entity_id,
       "more-info-view": target.disabled ? "settings" : "info",
     });
-    const route = isIngress && parentPrefix
+    const route = isIngress && navigation.prefix
       ? routeUrl(activeRoute ?? taskList).pathname
       : "/";
     path = `${route}?${params}`;
   }
   const link = safeLink(new URL(path, origin).href, target.name);
-  if (link && isIngress && parentPrefix) {
+  if (link && isIngress && navigation.prefix) {
     link.addEventListener("click", (event) => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
         return;
@@ -1009,7 +983,7 @@ function renderDetail() {
 }
 
 async function copyItemLink(item) {
-  if ((isEmbedded || isIngress) && !parentPrefix)
+  if ((isEmbedded || isIngress) && !navigation.prefix)
     throw new Error(
       "Open this item from the Home Assistant sidebar before copying its permanent NFC link.",
     );
@@ -1756,14 +1730,6 @@ async function showRoute(route, opener, retry = false) {
   }
 }
 
-function restoreLocation() {
-  if (!routesReady) return;
-  const route = routeFromLocation();
-  return route ? showRoute(route) : navigate(
-    location.hash.startsWith("#equipment") ? equipmentList : taskList, { replace: true },
-  );
-}
-
 async function connect() {
   renderSystem(await api("v1/system"));
   connected = true;
@@ -1774,7 +1740,7 @@ async function connect() {
   await load();
   equipment.connect(isOwner);
   routesReady = true;
-  await restoreLocation();
+  await navigation.restore();
   if (isOwner) await loadInstallation();
 }
 
@@ -1935,45 +1901,7 @@ byId("add-checklist-step").addEventListener("click", () =>
 byId("check-installation").addEventListener("click", () =>
   loadInstallation(true),
 );
-window.addEventListener("popstate", () => void restoreLocation());
-window.addEventListener("hashchange", () => void restoreLocation());
-
-if (isEmbedded) {
-  window.addEventListener(
-    "message",
-    guarded(async (event) => {
-      if (
-        event.source !== window.parent ||
-        event.origin !== location.origin ||
-        event.data?.type !== "home-assistant/properties"
-      )
-        return;
-      const prefix = event.data.route?.prefix;
-      if (typeof prefix !== "string" || !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/?$/.test(prefix)) return;
-      const previousPrefix = parentPrefix;
-      parentPrefix = prefix.replace(/\/$/, "");
-      const path = event.data.route?.path;
-      if (typeof path !== "string" || (path && !path.startsWith("/"))) return;
-      const route = routeFor(path);
-      if (parentPrefix !== previousPrefix) {
-        byId("home").href = routeUrl(taskList).href;
-        equipment.updateLinks();
-        if (connected) renderList();
-      }
-      if (!route) {
-        const fallback = path.startsWith("/equipment") ? equipmentList : taskList;
-        await navigate(fallback, { replace: true });
-      } else {
-        reflectRoute(route, true);
-        await showRoute(route);
-      }
-    }),
-  );
-  window.parent.postMessage(
-    { type: "home-assistant/subscribe-properties" },
-    location.origin,
-  );
-}
+navigation.start();
 
 connect().catch((error) => {
   if (

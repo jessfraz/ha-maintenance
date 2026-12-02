@@ -984,6 +984,12 @@ button.equipment-card {
 .equipment-facts > :last-child {
   margin-bottom: 0;
 }
+.equipment-original-product {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 13px;
+}
 #equipment-back:not([hidden]) {
   margin-bottom: 16px;
 }

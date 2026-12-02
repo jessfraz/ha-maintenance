@@ -16,7 +16,7 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.home_maintenance import MaintenanceConfigEntry
 from custom_components.home_maintenance.const import MAX_REGISTRY_BYTES
-from custom_components.home_maintenance.registry import registry_payload
+from custom_components.home_maintenance.registry import registry_snapshot
 
 from .conftest import (
     ITEM_ID,
@@ -359,7 +359,7 @@ async def test_registry_labels_and_origins_are_safe_display_data(
     entity_registry.async_update_entity(
         registered_objects.entity_id, name="x" * 201 + "\n"
     )
-    report = json.loads(registry_payload(hass, identity))
+    report = json.loads(registry_snapshot(hass, identity).payload)
     assert report["base_url"] == "https://example.invalid"
     target = next(
         target
@@ -369,11 +369,11 @@ async def test_registry_labels_and_origins_are_safe_display_data(
     assert target["name"] == "x" * 199 + "…"
     hass.config.external_url = None
     assert (
-        json.loads(registry_payload(hass, identity))["base_url"]
+        json.loads(registry_snapshot(hass, identity).payload)["base_url"]
         == "http://internal.example.invalid:8123"
     )
     hass.config.external_url = "https://userinfo:password@example.invalid"
-    assert json.loads(registry_payload(hass, identity))["base_url"] is None
+    assert json.loads(registry_snapshot(hass, identity).payload)["base_url"] is None
 
 
 @pytest.mark.parametrize("limit", ["targets", "bytes"])
@@ -386,7 +386,7 @@ async def test_catalog_limit_reports_unavailable_instead_of_truncating(
     attribute = "MAX_REGISTRY_TARGETS" if limit == "targets" else "MAX_REGISTRY_BYTES"
     monkeypatch.setattr(f"custom_components.home_maintenance.registry.{attribute}", 1)
     identity = await instance_id.async_get(hass)
-    assert json.loads(registry_payload(hass, identity)) == {
+    assert json.loads(registry_snapshot(hass, identity).payload) == {
         "status": "unavailable",
         "instance_id": identity,
         "reason": "limit_exceeded",

@@ -683,6 +683,26 @@
         ],
         "type": "object"
       },
+      "EquipmentLinks": {
+        "additionalProperties": false,
+        "description": "The adapter's exact equipment links for one Home Assistant instance.",
+        "properties": {
+          "instance_id": {
+            "$ref": "#/components/schemas/InstanceId"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/HomeAssistantReference"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance_id",
+          "references"
+        ],
+        "type": "object"
+      },
       "EquipmentLocation": {
         "type": "string"
       },
@@ -2152,7 +2172,7 @@
   "info": {
     "description": "Local one-off, standing and recurring maintenance tasks, owner-managed standing instructions, source-preserving migrations, completion history and durable reorder requests. Recurring tasks require a due date; instructions cannot be completed. Bearer authentication. Creates, completions, reorders and checklist changes require Idempotency-Key; item mutations require the quoted If-Match revision.",
     "title": "Maintenance API",
-    "version": "0.13.0"
+    "version": "0.13.1"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -3077,6 +3097,52 @@
             "$ref": "#/components/responses/Error"
           }
         },
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/v1/integration/equipment-links": {
+      "get": {
+        "operationId": "integration_equipment_links",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "instance_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/InstanceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EquipmentLinks"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Read only the current equipment's registry references for the local adapter.",
         "tags": [
           "system"
         ]

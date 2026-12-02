@@ -496,16 +496,9 @@ export function setupEquipment({
       ...item.specs.map((spec) => [spec.label, spec.value]),
     ].filter(([, value]) => value);
     const manual = section("Manuals and references");
-    const reorder = section("Reorder parts");
+    const reorder = section("Replacement parts & supplies");
     const manualLinks = node("div", undefined, "resources");
     const reorderLinks = node("div", undefined, "resources equipment-reorders");
-    if (item.reorder_url) {
-      const link = safeLink(item.reorder_url, "Primary replacement");
-      if (link) {
-        link.setAttribute("aria-label", "Primary replacement (opens in a new tab)");
-        reorderLinks.append(link);
-      }
-    }
     for (const resource of item.resources) {
       const link = safeLink(resource.url, resource.label);
       if (link) {
@@ -523,6 +516,12 @@ export function setupEquipment({
       const fields = node("dl", undefined, "equipment-specs");
       for (const [label, value] of specs) fields.append(node("dt", label), node("dd", value));
       facts.append(fields);
+    }
+    const original = item.reorder_url && safeLink(item.reorder_url, "Original product");
+    if (original) {
+      original.className = "equipment-original-product";
+      original.setAttribute("aria-label", "Original product (opens in a new tab)");
+      facts.append(original);
     }
   }
 
@@ -648,7 +647,7 @@ export function setupEquipment({
     const row = node("div", undefined, "equipment-editor-row equipment-resource-editor");
     const kind = node("select");
     option(kind, "manual", "Manual");
-    option(kind, "reorder", "Reorder link");
+    option(kind, "reorder", "Replacement part or supply");
     option(kind, "reference", "Reference");
     kind.value = resource.kind;
     const label = input(resource.label, "text", 100);

@@ -78,6 +78,10 @@
       "title": "Maintenance is unavailable",
       "description": "The app could not provide a fresh, complete task inventory. Check its logs, connection and integration credentials. This Repair clears after a successful response; overdue tasks are reported separately."
     },
+    "equipment_unlinked": {
+      "title": "{device} is missing from Maintenance Equipment",
+      "description": "Home Assistant sees this device online. Open Maintenance Equipment and link the device to an existing item or add it to the catalog. You can ignore this repair for equipment you do not track."
+    },
     "version_mismatch": {
       "title": "Maintenance app and integration versions differ",
       "fix_flow": {

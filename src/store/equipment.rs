@@ -9,6 +9,7 @@ use crate::{
         EquipmentProductId, PhotoDigest, hex_bytes, photo_digest,
     },
     error::Error,
+    home_assistant::{HomeAssistantReference, InstanceId, MAX_REGISTRY_TARGETS},
     models::{Actor, Item, ItemId, Page},
     store::{ItemRow, Store, check_limit, fingerprint, replay, save_replay},
 };
@@ -24,6 +25,10 @@ macro_rules! equipment_select {
 
 const EQUIPMENT_GET: &str = concat!(equipment_select!(), " WHERE e.id=?");
 const EQUIPMENT_PAGE: &str = concat!(equipment_select!(), " WHERE e.id>? ORDER BY e.id LIMIT ?");
+const EQUIPMENT_HOME_ASSISTANT_LINKS: &str = "SELECT DISTINCT link.value
+     FROM equipment unit JOIN json_each(unit.details, '$.home_assistant') link
+     WHERE unit.catalog_archived = 0 AND json_extract(link.value, '$.instance_id') = ?
+     ORDER BY link.value LIMIT ?";
 const EQUIPMENT_IMPORT_EXISTING: &str = concat!(
     equipment_select!(),
     " WHERE e.id IN (SELECT value FROM json_each(?))"
@@ -135,6 +140,26 @@ impl TryFrom<EquipmentRow> for Equipment {
 }
 
 impl Store {
+    pub(crate) async fn equipment_home_assistant_links(
+        &self,
+        instance_id: InstanceId,
+    ) -> Result<Option<Vec<HomeAssistantReference>>, Error> {
+        let links: Vec<String> = sqlx::query_scalar(EQUIPMENT_HOME_ASSISTANT_LINKS)
+            .bind(String::from(instance_id))
+            .bind(MAX_REGISTRY_TARGETS as i64 + 1)
+            .fetch_all(&self.pool)
+            .await?;
+        // Never return a partial snapshot that could classify linked equipment as missing.
+        if links.len() > MAX_REGISTRY_TARGETS {
+            return Ok(None);
+        }
+        let references = links
+            .iter()
+            .map(|link| serde_json::from_str(link))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(references))
+    }
+
     pub async fn equipment_page(
         &self,
         after: Option<EquipmentId>,

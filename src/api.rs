@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     equipment::attributes::{KnownManufacturer, Manufacturer},
-    home_assistant::{Registry, RegistryCatalog, RegistryReport},
+    home_assistant::{EquipmentLinks, InstanceId, Registry, RegistryCatalog, RegistryReport},
     installation::{Installation, InstallationReport, PresenceReport},
     models::{
         Actor, CompleteItem, Completion, CreateItem, ImportCatalog, Item, ItemId, Migration,
@@ -215,6 +215,25 @@ async fn administrator(request: &RequestContext<Arc<Context>>) -> Result<Princip
         return Err(fail(Status::FORBIDDEN, "administrator access required"));
     }
     Ok(principal)
+}
+async fn integration_system(request: &RequestContext<Arc<Context>>) -> Result<(), HttpError> {
+    let principal = authenticate(request).await?;
+    if !matches!(principal.role, Role::Integration)
+        || !matches!(
+            principal.actor,
+            Actor::System {
+                id: SystemActor::Integration,
+                ..
+            }
+        )
+        || request.context().ingress_peer.is_some()
+    {
+        return Err(fail(
+            Status::FORBIDDEN,
+            "dedicated integration system credential required",
+        ));
+    }
+    Ok(())
 }
 fn revision(request: &RequestContext<Arc<Context>>) -> Result<i64, HttpError> {
     let value = header(request, "if-match").ok_or_else(|| {
@@ -741,24 +760,36 @@ async fn integration_registry(
     request: RequestContext<Arc<Context>>,
     body: TypedBody<RegistryReport>,
 ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
-    let principal = authenticate(&request).await?;
-    if !matches!(principal.role, Role::Integration)
-        || !matches!(
-            principal.actor,
-            Actor::System {
-                id: SystemActor::Integration,
-                ..
-            }
-        )
-        || request.context().ingress_peer.is_some()
-    {
-        return Err(fail(
-            Status::FORBIDDEN,
-            "dedicated integration system credential required",
-        ));
-    }
+    integration_system(&request).await?;
     request.context().registry.record(body.into_inner()).await?;
     Ok(HttpResponseUpdatedNoContent())
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct EquipmentLinksQuery {
+    instance_id: InstanceId,
+}
+
+/// Read only the current equipment's registry references for the local adapter.
+#[endpoint {method=GET,path="/v1/integration/equipment-links",tags=["system"]}]
+async fn integration_equipment_links(
+    request: RequestContext<Arc<Context>>,
+    query: Query<EquipmentLinksQuery>,
+) -> Result<HttpResponseHeaders<HttpResponseOk<EquipmentLinks>, PrivateHeaders>, HttpError> {
+    integration_system(&request).await?;
+    let instance_id = query.into_inner().instance_id;
+    let references = request
+        .context()
+        .store
+        .equipment_home_assistant_links(instance_id.clone())
+        .await?
+        .ok_or_else(|| {
+            HttpError::for_unavail(None, "equipment link snapshot is too large".into())
+        })?;
+    Ok(private(EquipmentLinks {
+        instance_id,
+        references,
+    }))
 }
 /// Registry labels are ephemeral and visible only to administrators.
 #[endpoint {method=GET,path="/v1/home-assistant/registry",tags=["system"]}]
@@ -872,7 +903,7 @@ async fn style(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, 
 
 pub fn description() -> Result<ApiDescription<Arc<Context>>> {
     let mut api = ApiDescription::new();
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 33] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 34] = [
         items_list.into(),
         items_create.into(),
         items_import.into(),
@@ -896,6 +927,7 @@ pub fn description() -> Result<ApiDescription<Arc<Context>>> {
         installation_check.into(),
         integration_presence.into(),
         integration_registry.into(),
+        integration_equipment_links.into(),
         home_assistant_registry.into(),
         health.into(),
         schema.into(),

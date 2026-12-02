@@ -25,11 +25,13 @@ from homeassistant.util import dt as dt_util
 
 from .client import Actor, MaintenanceClient, ResponseTooLarge
 from .const import CONF_ADDON_SLUG, DOMAIN, SUMMARY_KEYS
+from .equipment_repairs import EquipmentRepairs
 from .models import MaintenanceData, MaintenanceItem
 from .registry import (
+    RegistrySnapshot,
     availability_evidence,
     describe_references,
-    registry_payload,
+    registry_snapshot,
     unavailable_payload,
 )
 from .repairs import MaintenanceRepairs
@@ -76,12 +78,14 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
         self.client = client
         self.last_success_at: datetime | None = None
         self.repairs = MaintenanceRepairs(hass, entry, self)
+        self.equipment_repairs = EquipmentRepairs(hass, entry, client)
         self.instructions_task: asyncio.Task[None] | None = None
         self._entry = entry
         self._version = version
         self._instance_id: str | None = None
         self._registry_lock = asyncio.Lock()
         self._registry_dirty = False
+        self._registry_revision = 0
         self._registry_debouncer = Debouncer(
             hass,
             _LOGGER,
@@ -115,6 +119,7 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
             self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._availability_changed)
         )
         self._entry.async_on_unload(self._registry_debouncer.async_shutdown)
+        self._entry.async_on_unload(self.equipment_repairs.async_clear)
 
     @callback
     def _availability_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -124,11 +129,14 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
         if availability_evidence(
             entry, event.data["old_state"]
         ) != availability_evidence(entry, event.data["new_state"]):
+            if entry.device_id is not None:
+                self.equipment_repairs.availability_changed(entry.device_id)
             self._registry_updated(event)
 
     @callback
     def _registry_updated[T: Mapping[str, object]](self, event: Event[T]) -> None:
         if self._entry.state is ConfigEntryState.LOADED:
+            self._registry_revision += 1
             self._registry_debouncer.async_schedule_call()
 
     @callback
@@ -175,12 +183,15 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
             if self._instance_id is None:
                 self._instance_id = await instance_id.async_get(self.hass)
         except ConfigEntryAuthFailed:
+            self.equipment_repairs.discard_pending()
             self.repairs.async_auth_failed()
             raise
         except UpdateFailed:
+            self.equipment_repairs.discard_pending()
             self.repairs.async_connection_failed()
             raise
         except (ClientError, TimeoutError, ResponseTooLarge, ValueError) as err:
+            self.equipment_repairs.discard_pending()
             self.repairs.async_connection_failed()
             raise UpdateFailed("Cannot read the backend task inventory") from err
         await self._async_report_presence()
@@ -203,12 +214,30 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
         if (
             self._entry.state is not ConfigEntryState.LOADED
             or self._instance_id is None
+            or self._shutdown_requested
         ):
             return
+        revision = self._registry_revision
+
+        def snapshot_is_current() -> bool:
+            return (
+                self._entry.state is ConfigEntryState.LOADED
+                and revision == self._registry_revision
+                and not self._shutdown_requested
+            )
+
         try:
-            payload = registry_payload(self.hass, self._instance_id)
+            snapshot = registry_snapshot(self.hass, self._instance_id)
         except HomeAssistantError, ValueError:
-            payload = unavailable_payload(self._instance_id, "unavailable")
+            snapshot = RegistrySnapshot(
+                unavailable_payload(self._instance_id, "unavailable")
+            )
+        await asyncio.gather(
+            self._async_upload_registry(snapshot.payload),
+            self.equipment_repairs.async_check(snapshot.ready, snapshot_is_current),
+        )
+
+    async def _async_upload_registry(self, payload: bytes) -> None:
         try:
             response = await self.client.request(
                 "PUT",
