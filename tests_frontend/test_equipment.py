@@ -215,6 +215,8 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await page.get_by_role("link", name="Equipment", exact=True).click()
             grid = page.locator("#equipment-grid")
             card = grid.get_by_role("button", name="Example controller family")
+            await expect(card).to_contain_text("Back Hall")
+            await expect(card).to_contain_text("Garage")
             await expect(card).to_contain_text("Honeywell · CM-5 · 2 units")
             await expect(
                 card.get_by_text("Location differs", exact=True)
