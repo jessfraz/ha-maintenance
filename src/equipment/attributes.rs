@@ -52,6 +52,7 @@ manufacturers! {
     Electrolux => "Electrolux",
     Epson => "Epson",
     EveSystems => "Eve Systems",
+    Formlabs => "Formlabs",
     Frigidaire => "Frigidaire",
     GeAppliances => "GE Appliances",
     Goodman => "Goodman",
