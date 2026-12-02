@@ -213,10 +213,11 @@ async def test_equipment_grid_groups_units_across_pages(
             )
             await page.get_by_role("button", name="Connect", exact=True).click()
             await page.get_by_role("link", name="Equipment", exact=True).click()
-            card = page.get_by_role(
-                "button", name="Example shared model EX-12 · 2 units"
-            )
+            card = page.get_by_role("button", name="Example shared model")
             await expect(card).to_have_count(1)
+            await expect(card).to_contain_text("Ground floor")
+            await expect(card).to_contain_text("Upper floor")
+            await expect(card).to_contain_text("EX-12 · 2 units")
             await page.get_by_role("searchbox", name="Search", exact=True).fill(
                 "EX-UPPER-219"
             )
