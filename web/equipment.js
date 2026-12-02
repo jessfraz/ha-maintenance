@@ -56,12 +56,7 @@ function equipmentHash(kind, id) {
   return kind ? `#equipment/${kind}/${encodeURIComponent(id)}` : "#equipment";
 }
 
-function equipmentSelection() {
-  const path = location.hash.match(/^#equipment(?:\/(product|unit)\/([^/]+))?$/);
-  if (!path) return null;
-  try { return { kind: path[1], id: path[2] ? decodeURIComponent(path[2]) : null }; }
-  catch { return null; }
-}
+const selection = (kind, id, editor) => ({ view: "equipment", kind, id, editor });
 
 function countLabel(length, noun) {
   return `${length} ${noun}${length === 1 ? "" : "s"}`;
@@ -145,7 +140,8 @@ async function normalizedPhoto(file) {
 }
 
 export function setupEquipment({
-  api, request, errorMessage, safeLink, openTask, closeTask, renderTasks,
+  api, request, errorMessage, safeLink, openTask, renderTasks,
+  routeUrl, navigate, returnTo, dismissRoute, retryRoute,
   homeAssistantLink, homeAssistantName, loadRegistry,
 }) {
   let records = [];
@@ -153,6 +149,9 @@ export function setupEquipment({
   let displayedProducts = new Map();
   let areasByReference = new Map();
   let active = "tasks";
+  let shownRoute = null;
+  let catalogLoad = null;
+  let catalogReady = false;
   let canBrowse = false;
   let generation = 0;
   let detailGeneration = 0;
@@ -249,20 +248,17 @@ export function setupEquipment({
     return frame;
   }
 
-  function setHash(hash) {
-    const url = new URL(hash, document.baseURI);
-    history.replaceState(null, "", url.pathname + url.hash);
-  }
+  const views = byId("maintenance-views");
   const nav = mountNavigation(byId("maintenance-views"), {
     label: "Maintenance views",
     active: "tasks",
     items: [
-      { id: "tasks", label: "Tasks", href: new URL("", document.baseURI).href },
-      { id: "equipment", label: "Equipment", href: new URL("#equipment", document.baseURI).href },
+      { id: "tasks", label: "Tasks", href: routeUrl({ view: "tasks" }).href },
+      { id: "equipment", label: "Equipment", href: routeUrl({ view: "equipment" }).href },
     ],
     onNavigate(view, event) {
       event.preventDefault();
-      void showView(view, true);
+      void navigate({ view });
     },
   });
 
@@ -283,21 +279,25 @@ export function setupEquipment({
     return rows;
   }
 
-  async function showView(view, updateUrl = false) {
-    active = view;
+  function showView(view) {
     byId("dashboard").hidden = view !== "tasks";
-    byId("add").hidden = view !== "tasks";
+    byId("add").hidden = view !== "tasks" || !canBrowse;
     byId("equipment-view").hidden = view !== "equipment";
     nav.setActive(view);
-    if (updateUrl) {
-      setHash(view === "equipment" ? equipmentHash() : "");
+    if (view !== active) {
+      active = view;
+      if (view === "equipment") catalogLoad = loadCatalog();
+      else {
+        gridPhotos.reset();
+        renderTasks();
+      }
     }
-    if (view === "equipment") await loadCatalog();
-    else gridPhotos.reset();
+    return view === "equipment" ? catalogLoad : null;
   }
 
   async function loadCatalog() {
     const current = ++generation;
+    catalogReady = false;
     byId("equipment-status").textContent = "Loading equipment…";
     byId("equipment-error").textContent = "";
     byId("equipment-grid").setAttribute("aria-busy", "true");
@@ -306,6 +306,7 @@ export function setupEquipment({
       const [rows, registry] = await Promise.all([allPages("v1/equipment", true), loadRegistry()]);
       if (current !== generation || active !== "equipment") return;
       records = rows;
+      catalogReady = true;
       unitsById = unitIndex(records);
       updateRegistryLocations(registry);
       populateFilters();
@@ -384,10 +385,9 @@ export function setupEquipment({
     cards.sort((a, b) => a.item.name.localeCompare(b.item.name));
     gridPhotos.reset();
     byId("equipment-grid").replaceChildren(...cards.map(({ item, units, components }) => {
-      const trigger = button("", () => {
-        if (units) showProduct(item.id, trigger, units);
-        else void checkedDetail(item.id, trigger);
-      }, "equipment-card quiet");
+      const trigger = button("", () => void navigate(selection(units ? "product" : "unit", item.id), {
+        opener: trigger,
+      }), "equipment-card quiet");
       trigger.dataset.equipmentLink = equipmentHash(units ? "product" : "unit", item.id);
       const match = components && (query || filtering) ? countLabel(components, "matching component") : null;
       const retiredCount = units?.filter((unit) => !unit.catalog_archived && unit.status === "retired").length;
@@ -426,19 +426,14 @@ export function setupEquipment({
     return parent && unitVisible(parent) ? parent : item;
   }
 
-  async function checkedDetail(id, opener) {
-    try { await showDetail(id, opener); }
-    catch (error) { byId(detail.open ? "equipment-detail-error" : "equipment-error").textContent = errorMessage(error); }
-  }
-
-  async function showDetail(id, opener) {
+  async function showDetail(id, opener, routeCurrent) {
     const current = ++detailGeneration;
     const [data, related, registry] = await Promise.all([
       api(`${equipmentPath(id)}?include_product=true`),
       api(`${equipmentPath(id)}/tasks`),
       loadRegistry(),
     ]);
-    if (current !== detailGeneration) return;
+    if (current !== detailGeneration || !routeCurrent()) return;
     if (updateRegistryLocations(registry)) {
       populateFilters();
       renderCatalog();
@@ -447,11 +442,10 @@ export function setupEquipment({
     detailOpener = opener;
     byId("equipment-detail-error").textContent = "";
     showEquipment(data, related.items);
-    openDetail("unit", id);
+    openDetail();
   }
 
-  function openDetail(kind, id) {
-    setHash(equipmentHash(kind, id));
+  function openDetail() {
     const title = byId("equipment-detail-title");
     if (!detail.open) detail.showModal();
     detail.scrollTop = 0;
@@ -475,10 +469,7 @@ export function setupEquipment({
   function showProduct(id, opener, selectedUnits = null) {
     const all = records.filter((item) => item.product_id === id);
     const product = all[0]?.product;
-    if (!product) {
-      byId(detail.open ? "equipment-detail-error" : "equipment-error").textContent = "Equipment model is unavailable.";
-      return;
-    }
+    if (!product) return false;
     const visible = selectedUnits ?? all.filter(unitVisible);
     const units = visible.length ? visible : all;
     ++detailGeneration;
@@ -495,7 +486,8 @@ export function setupEquipment({
     const { facts } = detailOverview(product, productPath(product.id));
     facts.append(relatedEquipment("Units", units, false));
     appendFacts(facts, product);
-    openDetail("product", id);
+    openDetail();
+    return true;
   }
 
   function appendFacts(facts, item) {
@@ -539,7 +531,7 @@ export function setupEquipment({
     const list = node("ul", undefined, "equipment-related-list");
     for (const unit of [...units].sort((a, b) => a.name.localeCompare(b.name))) {
       const row = node("li", undefined, "equipment-related-unit");
-      row.append(button(unit.name, () => void checkedDetail(unit.id, detailOpener)));
+      row.append(button(unit.name, () => void navigate(selection("unit", unit.id))));
       const meta = unitMetadata(unit, includeModel);
       if (meta) row.append(node("small", meta));
       if (equipmentLocation(unit).differs) row.append(node("span", locationIssueText, "equipment-location-issue"));
@@ -587,10 +579,7 @@ export function setupEquipment({
     if (!related.length) links.append(node("p", "No tasks linked.", "muted"));
     for (const task of related) {
       const entry = node("div", undefined, "equipment-linked-task");
-      entry.append(button(task.summary, () => {
-        detail.close();
-        void openTask(task.id);
-      }));
+      entry.append(button(task.summary, () => void openTask(task.id)));
       if (!task.archived && task.occurrence?.due)
         entry.append(node("small", `Due ${displayDate.format(new Date(`${task.occurrence.due}T00:00:00`))}`));
       else if (task.last_completion?.completed_at)
@@ -608,11 +597,8 @@ export function setupEquipment({
       const linked = await allPages(`v1/items/${encodeURIComponent(id)}/equipment`);
       if (current !== taskGeneration || !linked.length) return;
       target.append(node("h3", "Equipment"));
-      for (const item of linked) target.append(button(item.name, async () => {
-        closeTask();
-        await showView("equipment", true);
-        void checkedDetail(item.id, byId("equipment-title"));
-      }));
+      for (const item of linked) target.append(button(item.name,
+        () => void navigate(selection("unit", item.id))));
       target.hidden = false;
     } catch {
       if (current !== taskGeneration) return;
@@ -768,6 +754,7 @@ export function setupEquipment({
   async function saveEquipment(event) {
     event.preventDefault();
     if (editorBusy) return;
+    const savingRoute = shownRoute;
     const original = editorRecord;
     const data = new FormData(editForm);
     const value = (key) => data.get(key)?.trim() || null;
@@ -804,9 +791,12 @@ export function setupEquipment({
       const headers = original ? revision(original) : { "Idempotency-Key": createAttempt.key };
       await api(path, { method: original ? "PUT" : "POST", headers, body: JSON.stringify({ id, ...fields }) });
       createAttempt = null;
-      editor.close();
-      await loadCatalog();
-      await showDetail(id, detailOpener);
+      if (active === "equipment") await (catalogLoad = loadCatalog());
+      if (shownRoute === savingRoute) {
+        record = null;
+        if (original) returnTo(selection("unit", id));
+        else await navigate(selection("unit", id), { replace: true, opener: detailOpener });
+      }
     } catch (error) {
       byId(editor.open ? "equipment-edit-error" : "equipment-error").textContent = errorMessage(error);
     } finally {
@@ -815,32 +805,36 @@ export function setupEquipment({
     }
   }
 
-  detail.addEventListener("close", () => {
+  function closeDetail(restoreFocus = false) {
     ++detailGeneration;
     detailPhotos.reset();
     record = null;
-    if (equipmentSelection()?.kind) setHash(equipmentHash());
-    if (!byId("detail").open) {
+    const wasOpen = detail.open;
+    detail.close();
+    if (wasOpen && restoreFocus) {
       const link = detailOpener?.dataset.equipmentLink;
       const replacement = link && [...byId("equipment-grid").children]
         .find((card) => card.dataset.equipmentLink === link);
       const target = detailOpener?.isConnected ? detailOpener : replacement || byId("equipment-title");
       target.focus();
     }
-  });
+  }
+
+  function closeEditor() { if (!editorBusy) dismissRoute(); }
   for (const id of ["close-equipment-editor", "cancel-equipment-editor"])
-    byId(id).addEventListener("click", () => { if (!editorBusy) editor.close(); });
-  editor.addEventListener("cancel", (event) => { if (editorBusy) event.preventDefault(); });
-  dismissOnBackdrop(detail, () => detail.close());
-  dismissOnBackdrop(editor, () => { if (!editorBusy) editor.close(); });
-  byId("close-equipment-detail").addEventListener("click", () => detail.close());
+    byId(id).addEventListener("click", closeEditor);
+  editor.addEventListener("cancel", (event) => { event.preventDefault(); closeEditor(); });
+  detail.addEventListener("cancel", (event) => { event.preventDefault(); dismissRoute(); });
+  dismissOnBackdrop(detail, dismissRoute);
+  dismissOnBackdrop(editor, closeEditor);
+  byId("close-equipment-detail").addEventListener("click", dismissRoute);
   byId("equipment-back").addEventListener("click", () => {
-    if (!record?.product_id) return;
-    const units = displayedProducts.get(record.product_id)?.units;
-    showProduct(record.product_id, detailOpener, units?.some((unit) => unit.id === record.id) ? units : null);
+    if (record?.product_id) returnTo(selection("product", record.product_id));
   });
-  byId("add-equipment").addEventListener("click", () => void openEditor());
-  byId("edit-equipment").addEventListener("click", () => { if (record) void openEditor(record); });
+  byId("add-equipment").addEventListener("click", () => void navigate(selection(null, null, "new")));
+  byId("edit-equipment").addEventListener("click", () => {
+    if (record) void navigate(selection("unit", record.id, "edit"));
+  });
   byId("equipment-task-search").addEventListener("input", renderTaskPicker);
   byId("equipment-ha-search").addEventListener("input", renderReferencePicker);
   for (const id of ["equipment-task-search", "equipment-ha-search"])
@@ -857,29 +851,51 @@ export function setupEquipment({
     byId(`equipment-${field}-filter`).addEventListener("change", renderCatalog);
   for (const id of ["equipment-retired", "equipment-archived"])
     byId(id).addEventListener("change", renderCatalog);
-  byId("retry-equipment").addEventListener("click", () => void loadCatalog());
-  async function restoreSelection() {
-    const selection = equipmentSelection();
-    if (!canBrowse || !selection) return;
-    await showView("equipment");
-    if (selection.kind === "product") showProduct(selection.id, byId("equipment-title"));
-    else if (selection.kind === "unit") await checkedDetail(selection.id, byId("equipment-title"));
-    else if (detail.open) detail.close();
+  byId("retry-equipment").addEventListener("click", () => {
+    catalogLoad = loadCatalog();
+    void retryRoute();
+  });
+
+  async function showRoute(route, opener, current) {
+    const previous = shownRoute;
+    shownRoute = route;
+    if (route !== previous && editor.open) editor.close();
+    await showView(route.view);
+    if (!current()) return;
+    if (route.view === "tasks" || !route.id) closeDetail(route.view === "equipment");
+    if (route.view !== "equipment") return;
+
+    const origin = opener ?? (detail.open ? detailOpener : byId("equipment-title"));
+    if (route.kind === "product") {
+      const selected = displayedProducts.get(route.id)?.units;
+      if (!showProduct(route.id, origin, selected)) {
+        closeDetail(true);
+        if (catalogReady) return "missing";
+      }
+    } else if (route.kind === "unit" && (!detail.open || record?.id !== route.id)) {
+      await showDetail(route.id, origin, current);
+    }
+    if (!current() || !route.editor) return;
+    if (route.editor === "edit" && record?.catalog_owned) return "catalog-owned";
+    await openEditor(route.id ? record : null);
   }
-  window.addEventListener("hashchange", () => void restoreSelection());
+
   return {
-    async connect(admin) {
+    connect(admin) {
       canBrowse = admin;
-      if (!admin) return;
-      byId("maintenance-views").hidden = false;
-      await restoreSelection();
+      views.hidden = !admin;
     },
     clearTask,
     setManufacturerOptions(values) {
       manufacturerOptions = values ?? [];
       manufacturerChoices(editForm.elements.namedItem("manufacturer").value);
     },
+    showRoute,
     taskEquipment,
-    showTasks() { void showView("tasks", true); renderTasks(); },
+    updateLinks() {
+      const [tasks, equipment] = views.querySelectorAll("a");
+      tasks.href = routeUrl({ view: "tasks" }).href;
+      equipment.href = routeUrl({ view: "equipment" }).href;
+    },
   };
 }

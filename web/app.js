@@ -25,6 +25,9 @@ let editorBusy = false;
 let editorIdTouched = false;
 let createRequest = null;
 let parentPrefix = null;
+let routesReady = false;
+let activeRoute = null;
+let routeGeneration = 0;
 let metadataRowId = 0;
 let haRegistry = { status: "not_connected" };
 let haTargets = new Map();
@@ -216,28 +219,94 @@ function itemPath(id) {
   return `items/${encodeURIComponent(id)}`;
 }
 
-function routeId() {
-  const relative = location.pathname.startsWith(base.pathname)
-    ? location.pathname.slice(base.pathname.length)
-    : "";
-  const match = /^items\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(relative);
-  return match ? match[1] : null;
+const taskList = { view: "tasks" };
+const equipmentList = { view: "equipment" };
+const taskRoute = (id, editor) => ({ view: "tasks", id, editor });
+const equipmentRoute = (kind, id, editor) => ({ view: "equipment", kind, id, editor });
+const navigationId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function routeFor(path) {
+  const [view, kind, id, edit, ...tail] = path.replace(/^\/|\/$/g, "").split("/");
+  if (!view && kind === undefined) return taskList;
+  if (view === "tasks" && kind === "new" && id === undefined) return taskRoute(null, "new");
+  if (view === "items" && navigationId.test(kind ?? "") && kind.length <= 80 && edit === undefined
+    && (id === undefined || id === "edit")) return taskRoute(kind, id);
+  if (view !== "equipment") return null;
+  if (kind === undefined) return equipmentList;
+  if (kind === "new" && id === undefined) return equipmentRoute(null, null, "new");
+  if (!tail.length && navigationId.test(id ?? "") && id.length <= 80
+    && (kind === "unit" || kind === "product")
+    && (edit === undefined || (kind === "unit" && edit === "edit"))) return equipmentRoute(kind, id, edit);
+  return null;
 }
 
-function navigate(id, replace = false) {
-  const path = id ? itemPath(id) : "";
-  const url = new URL(path, base);
-  if (location.pathname !== url.pathname)
-    history[replace ? "replaceState" : "pushState"](null, "", url.pathname);
-  if (parentPrefix)
-    window.parent.postMessage(
-      {
-        type: "home-assistant/navigate",
-        path: parentPrefix + (path ? `/${path}` : "/"),
-        options: { replace },
-      },
-      location.origin,
-    );
+function panelPath(route) {
+  if (route.view === "tasks") {
+    if (route.id) return `/${itemPath(route.id)}${route.editor ? "/edit" : ""}`;
+    return route.editor ? "/tasks/new" : "/";
+  }
+  if (route.editor === "new") return "/equipment/new";
+  return `/equipment${route.id ? `/${route.kind}/${encodeURIComponent(route.id)}` : ""}${route.editor ? "/edit" : ""}`;
+}
+
+function innerUrl(route) {
+  if (route.view === "equipment" || route.editor === "new")
+    return new URL(`#${panelPath(route).slice(1)}`, base);
+  return new URL(route.id ? itemPath(route.id) + (route.editor ? "#edit" : "") : "", base);
+}
+
+function routeFromLocation() {
+  if (!location.pathname.startsWith(base.pathname)) return null;
+  const page = location.pathname.slice(base.pathname.length);
+  if (!page) return routeFor(location.hash.slice(1));
+  if (!location.hash) return routeFor(page);
+  return location.hash === "#edit" ? routeFor(`${page.replace(/\/$/, "")}/edit`) : null;
+}
+
+function routeUrl(route) {
+  return parentPrefix ? new URL(parentPrefix + panelPath(route), location.origin) : innerUrl(route);
+}
+
+function address(url) { return url.pathname + url.hash; }
+
+function reflectRoute(route, replace, state = null) {
+  const next = address(innerUrl(route));
+  if (next !== location.pathname + location.hash)
+    history[replace ? "replaceState" : "pushState"](state, "", next);
+}
+
+function navigate(route, { replace = false, opener } = {}) {
+  const owner = parentPrefix ? window.parent : window;
+  const destination = address(routeUrl(route));
+  const previous = owner.location.pathname + owner.location.hash;
+  const priorRoute = parentPrefix ? routeFor(owner.location.pathname.slice(parentPrefix.length)) : routeFromLocation();
+  if (parentPrefix) reflectRoute(route, true);
+  if (destination !== previous) {
+    const previousKey = replace ? owner.history.state?.maintenanceFrom : priorRoute && panelPath(priorRoute);
+    const state = { maintenanceFrom: typeof previousKey === "string" && routeFor(previousKey) ? previousKey : null };
+    // The outer HA router owns the history stack when the add-on runs in its panel.
+    if (parentPrefix) owner.postMessage({
+      type: "home-assistant/navigate", path: destination, options: { replace, data: state },
+    }, location.origin);
+    else reflectRoute(route, replace, state);
+  }
+  return showRoute(route, opener);
+}
+
+function returnTo(route) {
+  const owner = parentPrefix ? window.parent : window;
+  if (owner.history.state?.maintenanceFrom === panelPath(route)) owner.history.back();
+  else void navigate(route, { replace: true });
+}
+
+function dismissalRoute(route) {
+  if (route.view === "equipment")
+    return route.editor === "edit" ? equipmentRoute("unit", route.id) : equipmentList;
+  return route.editor === "edit" ? taskRoute(route.id) : taskList;
+}
+
+function dismissRoute() {
+  if (activeRoute) returnTo(dismissalRoute(activeRoute));
 }
 
 function safeLink(url, label) {
@@ -302,7 +371,7 @@ function haReferenceLink(reference) {
       "more-info-view": target.disabled ? "settings" : "info",
     });
     const route = isIngress && parentPrefix
-      ? `${parentPrefix}/${selected ? itemPath(selected.id) : ""}`
+      ? routeUrl(activeRoute ?? taskList).pathname
       : "/";
     path = `${route}?${params}`;
   }
@@ -569,12 +638,12 @@ function itemCard(item) {
   const place = itemPlace(item);
   if (place) content.append(element("p", place, "item-place"));
   const link = element("a", item.summary);
-  link.href = new URL(itemPath(item.id), base).href;
+  link.href = routeUrl(taskRoute(item.id)).href;
   link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
       return;
     event.preventDefault();
-    openDetail(item.id).catch((error) => notice(errorMessage(error), true));
+    void navigate(taskRoute(item.id));
   });
   content.append(link, element("div", item.name, "item-name"));
   if (!instruction) content.append(
@@ -914,7 +983,7 @@ function renderDetail() {
   }
   actions.append(action("Copy NFC link", () => copyItemLink(item)));
   if (isOwner && (!instruction || canManageInstructions)) {
-    const edit = action("Edit", () => openEditor(item));
+    const edit = action("Edit", () => void navigate(taskRoute(item.id, "edit")));
     edit.disabled = itemBusy(item) || itemPending(item);
     actions.append(edit);
     const archive = action(
@@ -944,9 +1013,7 @@ async function copyItemLink(item) {
     throw new Error(
       "Open this item from the Home Assistant sidebar before copying its permanent NFC link.",
     );
-  const url = parentPrefix
-    ? new URL(`${parentPrefix}/${itemPath(item.id)}`, location.origin)
-    : new URL(itemPath(item.id), base);
+  const url = routeUrl(taskRoute(item.id));
   try {
     await navigator.clipboard.writeText(url.href);
   } catch {
@@ -959,7 +1026,7 @@ async function copyItemLink(item) {
   );
 }
 
-async function openDetail(id, updateRoute = true) {
+async function openDetail(id) {
   const generation = ++detailGeneration;
   byId("detail-error").textContent = "";
   byId("detail-status").textContent = "";
@@ -974,17 +1041,15 @@ async function openDetail(id, updateRoute = true) {
   if (isOwner) void equipment.taskEquipment(id);
   if (!byId("detail").open) byId("detail").showModal();
   void loadHomeAssistantRegistry();
-  if (updateRoute) navigate(id);
   if (item.schedule.kind !== "instruction" || item.last_completion !== null)
     await loadEvents(generation);
 }
 
-function closeDetail(updateRoute = true) {
+function closeDetail() {
   ++detailGeneration;
   equipment.clearTask();
   selected = null;
   byId("detail").close();
-  if (updateRoute) navigate(null);
 }
 
 async function loadEvents(generation = detailGeneration) {
@@ -1078,7 +1143,7 @@ async function completeItem(item) {
   } catch (error) {
     if (error instanceof ApiError && [409, 412].includes(error.status)) {
       completionRequests.delete(item.id);
-      if (selected?.id === item.id) await openDetail(item.id, false);
+      if (selected?.id === item.id) await openDetail(item.id);
       byId("detail-error").textContent =
         "This item changed or its occurrence was already completed. The latest version is shown. Review it before completing again.";
     } else {
@@ -1175,7 +1240,7 @@ async function updateChecklist(item, stepId, completed) {
     if (error instanceof ApiError && [404, 409, 412].includes(error.status)) {
       checklistRequests.delete(item.id);
       if (selected?.id === item.id) {
-        await openDetail(item.id, false);
+        await openDetail(item.id);
         byId("detail-error").textContent =
           "This item or checklist changed. Review the current occurrence before updating a step again.";
       }
@@ -1236,7 +1301,7 @@ async function deleteItem(item) {
       if ([409, 412].includes(error.status)) {
         message = "This item changed. Review it before deleting permanently.";
         if (selected?.id === item.id) {
-          await openDetail(item.id, false).catch((refreshError) => {
+          await openDetail(item.id).catch((refreshError) => {
             message += ` ${errorMessage(refreshError)}`;
           });
         }
@@ -1252,7 +1317,8 @@ async function deleteItem(item) {
     if (selected?.id === item.id) renderDetail();
   }
   deletionRequests.delete(item.id);
-  if (selected?.id === item.id) closeDetail();
+  if (activeRoute?.view === "tasks" && activeRoute.id === item.id)
+    await navigate(taskList, { replace: true });
   items = items.filter((value) => value.id !== item.id);
   renderList();
   notice("Item and completion history permanently deleted.");
@@ -1274,7 +1340,7 @@ async function archiveItem(item) {
     });
   } catch (error) {
     if (error instanceof ApiError && error.status === 412) {
-      if (selected?.id === item.id) await openDetail(item.id, false);
+      if (selected?.id === item.id) await openDetail(item.id);
       byId("detail-error").textContent =
         "This item changed. Review the latest version before changing its archive state.";
     } else
@@ -1476,6 +1542,7 @@ function metadataValues(kind) {
 
 async function saveItem() {
   if (editorBusy) return;
+  const editorRoute = routeGeneration;
   const form = byId("edit-form");
   const value = (name) => form.elements.namedItem(name).value.trim();
   const interval = {
@@ -1566,11 +1633,17 @@ async function saveItem() {
     byId("close-editor").disabled = false;
     byId("cancel-editor").disabled = false;
   }
-  byId("editor").close();
-  editing = null;
   createRequest = null;
-  const refreshes = await Promise.allSettled([load(), openDetail(updated.id)]);
-  const failure = refreshes.find((result) => result.status === "rejected");
+  const refreshes = [load()];
+  if (editorRoute === routeGeneration) {
+    if (current) {
+      selected = updated;
+      renderDetail();
+      returnTo(taskRoute(updated.id));
+    } else refreshes.push(navigate(taskRoute(updated.id), { replace: true }));
+  }
+  const results = await Promise.allSettled(refreshes);
+  const failure = results.find((result) => result.status === "rejected");
   if (failure)
     notice(
       `Your item was saved, but the display could not be refreshed. ${errorMessage(failure.reason)}`,
@@ -1637,6 +1710,60 @@ function renderSystem(system) {
   byId("app-footer").hidden = false;
 }
 
+async function showRoute(route, opener, retry = false) {
+  if (!routesReady || (!retry && activeRoute && panelPath(activeRoute) === panelPath(route))) return;
+  const previous = activeRoute;
+  activeRoute = route;
+  const generation = ++routeGeneration;
+  const current = () => generation === routeGeneration;
+
+  if (byId("editor").open && (route.view !== "tasks" || route.editor !== previous?.editor || route.id !== previous?.id)) {
+    byId("editor").close();
+    editing = null;
+  }
+  if (route.view !== "tasks" || !route.id || (selected && selected.id !== route.id)) closeDetail();
+
+  try {
+    if (route.view === "equipment" && !isOwner) {
+      await navigate(taskList, { replace: true });
+      notice("Equipment is available to administrators.", true);
+      return;
+    }
+    const result = await equipment.showRoute(route, opener, current);
+    if (!current()) return;
+    if (result === "missing") throw new ApiError("Equipment model is unavailable.", 404);
+    if (result === "catalog-owned") {
+      await navigate(equipmentRoute("unit", route.id), { replace: true });
+      byId("equipment-detail-error").textContent = "This equipment is managed by the catalog.";
+      return;
+    }
+    if (route.view === "equipment") return;
+    if (route.id && selected?.id !== route.id) await openDetail(route.id);
+    if (!current() || !route.editor || byId("editor").open) return;
+    if (!isOwner || (selected?.schedule.kind === "instruction" && !canManageInstructions)) {
+      await navigate(dismissalRoute(route), { replace: true });
+      notice("This editor is unavailable for your account.", true);
+      return;
+    }
+    openEditor(route.id ? selected : null);
+  } catch (error) {
+    if (!current()) return;
+    if (route.id && error instanceof ApiError && [403, 404, 410].includes(error.status)) {
+      await navigate(route.view === "equipment" ? equipmentList : taskList, { replace: true });
+    } else if (route.view === "equipment") byId("retry-equipment").hidden = false;
+    if (route.view === "equipment") byId("equipment-error").textContent = errorMessage(error);
+    else notice(errorMessage(error), true);
+  }
+}
+
+function restoreLocation() {
+  if (!routesReady) return;
+  const route = routeFromLocation();
+  return route ? showRoute(route) : navigate(
+    location.hash.startsWith("#equipment") ? equipmentList : taskList, { replace: true },
+  );
+}
+
 async function connect() {
   renderSystem(await api("v1/system"));
   connected = true;
@@ -1645,16 +1772,17 @@ async function connect() {
   byId("token").value = "";
   notice("");
   await load();
-  await equipment.connect(isOwner);
+  equipment.connect(isOwner);
+  routesReady = true;
+  await restoreLocation();
   if (isOwner) await loadInstallation();
-  const id = routeId();
-  if (id) await openDetail(id, false);
 }
 
 const equipment = setupEquipment({
   api, request, errorMessage, safeLink,
-  openTask: (id) => guarded(() => openDetail(id))(),
-  closeTask: () => closeDetail(),
+  openTask: (id) => navigate(taskRoute(id)),
+  routeUrl, navigate, returnTo, dismissRoute,
+  retryRoute: () => showRoute(activeRoute, undefined, true),
   renderTasks: renderList,
   homeAssistantLink: haReferenceLink,
   homeAssistantName: haReferenceName,
@@ -1721,7 +1849,7 @@ byId("timezone").addEventListener("change", () => {
     updateScheduleEditor();
   }
 });
-byId("add").addEventListener("click", () => openEditor());
+byId("add").addEventListener("click", () => void navigate(taskRoute(null, "new")));
 byId("refresh").addEventListener(
   "click",
   guarded(async () => {
@@ -1749,26 +1877,25 @@ byId("view").addEventListener(
 byId("home").addEventListener("click", (event) => {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  if (isOwner) equipment.showTasks();
-  byId("editor").close();
-  closeDetail();
+  void navigate(taskList);
 });
-byId("close-detail").addEventListener("click", () => closeDetail());
+byId("close-detail").addEventListener("click", dismissRoute);
 byId("detail").addEventListener("cancel", (event) => {
   event.preventDefault();
-  closeDetail();
+  dismissRoute();
 });
 byId("more-events").addEventListener("click", () => loadEvents());
 function closeEditor() {
-  if (!editorBusy) byId("editor").close();
+  if (!editorBusy) dismissRoute();
 }
 byId("close-editor").addEventListener("click", closeEditor);
 byId("cancel-editor").addEventListener("click", closeEditor);
 byId("editor").addEventListener("cancel", (event) => {
-  if (editorBusy) event.preventDefault();
+  event.preventDefault();
+  closeEditor();
 });
 
-dismissOnBackdrop(byId("detail"), closeDetail);
+dismissOnBackdrop(byId("detail"), dismissRoute);
 dismissOnBackdrop(byId("editor"), closeEditor);
 byId("edit-form").addEventListener("submit", guarded(saveItem, "edit-error"));
 byId("reload-edit").addEventListener(
@@ -1808,16 +1935,8 @@ byId("add-checklist-step").addEventListener("click", () =>
 byId("check-installation").addEventListener("click", () =>
   loadInstallation(true),
 );
-window.addEventListener(
-  "popstate",
-  guarded(async () => {
-    if (!connected) return;
-    byId("editor").close();
-    const id = routeId();
-    if (id) await openDetail(id, false);
-    else closeDetail(false);
-  }),
-);
+window.addEventListener("popstate", () => void restoreLocation());
+window.addEventListener("hashchange", () => void restoreLocation());
 
 if (isEmbedded) {
   window.addEventListener(
@@ -1830,21 +1949,24 @@ if (isEmbedded) {
       )
         return;
       const prefix = event.data.route?.prefix;
-      if (typeof prefix === "string" && /^\/[a-zA-Z0-9/_-]+$/.test(prefix))
-        parentPrefix = prefix.replace(/\/$/, "");
+      if (typeof prefix !== "string" || !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/?$/.test(prefix)) return;
+      const previousPrefix = parentPrefix;
+      parentPrefix = prefix.replace(/\/$/, "");
       const path = event.data.route?.path;
-      if (
-        typeof path !== "string" ||
-        !/^\/(?:items\/[a-z0-9]+(?:-[a-z0-9]+)*)?\/?$/.test(path)
-      )
-        return;
-      const next = new URL(path.replace(/^\//, ""), base);
-      if (next.pathname === location.pathname) return;
-      history.replaceState(null, "", next.pathname);
-      if (!connected) return;
-      const id = routeId();
-      if (id) await openDetail(id, false);
-      else closeDetail(false);
+      if (typeof path !== "string" || (path && !path.startsWith("/"))) return;
+      const route = routeFor(path);
+      if (parentPrefix !== previousPrefix) {
+        byId("home").href = routeUrl(taskList).href;
+        equipment.updateLinks();
+        if (connected) renderList();
+      }
+      if (!route) {
+        const fallback = path.startsWith("/equipment") ? equipmentList : taskList;
+        await navigate(fallback, { replace: true });
+      } else {
+        reflectRoute(route, true);
+        await showRoute(route);
+      }
     }),
   );
   window.parent.postMessage(
