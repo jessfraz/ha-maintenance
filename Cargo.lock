@@ -911,13 +911,13 @@ dependencies = [
 
 [[package]]
 name = "ha-app-kit-ha"
-version = "0.1.11"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.11#8484a7724be7246dd277a5d6ff99b4402b7255fa"
+version = "0.1.12"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.12#40d016c52064b8efdda784e73b491d8fce9942ba"
 
 [[package]]
 name = "ha-app-ui"
-version = "0.1.11"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.11#8484a7724be7246dd277a5d6ff99b4402b7255fa"
+version = "0.1.12"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.12#40d016c52064b8efdda784e73b491d8fce9942ba"
 
 [[package]]
 name = "hashbrown"
