@@ -145,17 +145,50 @@ owned, ordered, or retired). Mark resource links as `manual`, `reorder`,
 or `reference`. `item_ids` references existing maintenance tasks. The same
 equipment can link multiple tasks and one task can service multiple items.
 
+To group physical units of the same model and variant, define the product once
+in `products` and reference its stable ID from each unit.
+
+```json
+{
+  "products": [
+    {
+      "id": "example-air-cleaner",
+      "name": "Example air cleaner",
+      "manufacturer": "Example Works",
+      "model": "AC-200",
+      "category": "Air treatment",
+      "resources": [
+        { "kind": "reorder", "label": "Replacement filter", "url": "https://example.com/filters/ac-200" }
+      ]
+    }
+  ],
+  "equipment": [
+    { "id": "cleaner-one", "name": "Workshop cleaner", "product_id": "example-air-cleaner", "location": "Workshop" },
+    { "id": "cleaner-two", "name": "Studio cleaner", "product_id": "example-air-cleaner", "location": "Studio" }
+  ]
+}
+```
+
+A product owns its name, model, photos, specifications, manuals and reorder
+links. Units retain their IDs, names, locations, serial numbers, status,
+Home Assistant references and task links. A unit can use `overrides` for its own
+`specs`, `resources`, `reorder_url` or `photo_sha256`. An explicit empty list
+clears that unit's inherited list. Omission inherits the shared value. Reads
+project the effective fields on each unit. Add `--include-product` to also
+read its shared definition (`include_product=true` through HTTP). Catalogs
+with only `equipment` continue to work.
+
 Prepare photos as PNG files no larger than 1024 pixels on either side or
 5 MiB. Name each `equipment-images/<sha256>.png` relative to the catalog and
-set `photo_sha256` on every item that uses it. Multiple items may share the
-same file.
+set `photo_sha256` on the product, standalone unit, or unit override. Multiple
+records may share the same file.
 
 ```sh
 ha-maintenance equipment validate --input equipment.json
 ha-maintenance equipment sync --input equipment.json --dry-run
 ha-maintenance equipment sync --input equipment.json
-ha-maintenance equipment list
-ha-maintenance equipment get example-air-cleaner
+ha-maintenance equipment list --include-product
+ha-maintenance equipment get example-air-cleaner --include-product
 ```
 
 Validation is offline and verifies referenced photos by digest. Sync contacts

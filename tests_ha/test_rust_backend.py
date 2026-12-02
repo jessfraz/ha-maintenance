@@ -89,15 +89,21 @@ async def test_equipment_images_and_catalog_stay_behind_the_admin_bridge(
     assert (
         await admin.put(photo, data=png, headers={"Content-Type": "image/png"})
     ).status == 204
+    product = {
+        "id": "example-model",
+        "name": "Example shared model",
+        "photo_sha256": digest,
+    }
     source = {
         "catalog": {
             "equipment": [
                 {
                     "id": "example-appliance",
                     "name": "Example appliance",
-                    "photo_sha256": digest,
+                    "product_id": "example-model",
                 }
-            ]
+            ],
+            "products": [product],
         },
         "archive_missing": False,
     }
@@ -111,13 +117,136 @@ async def test_equipment_images_and_catalog_stay_behind_the_admin_bridge(
         headers={"Idempotency-Key": "example-equipment-sync"},
     )
     assert saved.status == 200
-    image = f"{PREFIX}/equipment/example-appliance/photo"
-    assert (await member.get(image)).status == 403
-    response = await admin.get(image)
-    assert response.status == 200
-    assert response.headers["ETag"] == f'"{digest}"'
-    assert response.headers["Cache-Control"] == "no-store"
-    assert await response.read() == png
+    grouped = await admin.get(f"{PREFIX}/equipment?include_product=true")
+    assert grouped.status == 200
+    page = await grouped.json()
+    assert page["items"][0]["product"] == product | {
+        "category": None,
+        "manufacturer": None,
+        "model": None,
+        "specs": [],
+        "resources": [],
+        "reorder_url": None,
+    }
+    grouped_unit = await admin.get(
+        f"{PREFIX}/equipment/example-appliance?include_product=true"
+    )
+    assert grouped_unit.status == 200
+    assert (await grouped_unit.json())["product"] == page["items"][0]["product"]
+    for image in (
+        f"{PREFIX}/equipment/example-appliance/photo",
+        f"{PREFIX}/equipment-products/example-model/photo",
+    ):
+        assert (await member.get(image)).status == 403
+        response = await admin.get(image)
+        assert response.status == 200
+        assert response.headers["ETag"] == f'"{digest}"'
+        assert response.headers["Cache-Control"] == "no-store"
+        assert await response.read() == png
+
+
+async def test_equipment_grid_groups_units_across_pages(
+    hass: HomeAssistant, rust_backend: RustBackend
+) -> None:
+    """The group owns parts, and its units retain independent deep links."""
+    session = async_get_clientsession(hass)
+    authorization = {"Authorization": f"Bearer {rust_backend.owner_token}"}
+    source = {
+        "catalog": {
+            "products": [
+                {
+                    "id": "example-shared-model",
+                    "name": "Example shared model",
+                    "model": "EX-12",
+                    "resources": [
+                        {
+                            "kind": "reorder",
+                            "label": "Replacement insert",
+                            "url": "https://example.com/parts/insert",
+                        }
+                    ],
+                }
+            ],
+            "equipment": [
+                {
+                    "id": "example-first-unit",
+                    "name": "First unit",
+                    "product_id": "example-shared-model",
+                    "location": "Ground floor",
+                },
+                *[
+                    {"id": f"example-spare-{index}", "name": f"Spare {index}"}
+                    for index in range(100)
+                ],
+                {
+                    "id": "example-upper-unit",
+                    "name": "Second unit",
+                    "product_id": "example-shared-model",
+                    "location": "Upper floor",
+                    "serial": "EX-UPPER-219",
+                },
+            ],
+        },
+        "archive_missing": False,
+    }
+    base = f"{rust_backend.origin}/v1/equipment-imports"
+    async with session.post(
+        f"{base}/preview", json=source, headers=authorization
+    ) as response:
+        assert response.status == 200
+        plan = await response.json()
+    async with session.post(
+        base,
+        json={"input": source, "preview_token": plan["preview_token"]},
+        headers=authorization | {"Idempotency-Key": "example-grouped-equipment"},
+    ) as response:
+        assert response.status == 200
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page(viewport={"width": 390, "height": 844})
+            await page.goto(rust_backend.origin)
+            await page.get_by_label("API token", exact=True).fill(
+                rust_backend.owner_token
+            )
+            await page.get_by_role("button", name="Connect", exact=True).click()
+            await page.get_by_role("link", name="Equipment", exact=True).click()
+            card = page.get_by_role(
+                "button", name="Example shared model EX-12 · 2 units"
+            )
+            await expect(card).to_have_count(1)
+            await page.get_by_role("searchbox", name="Search", exact=True).fill(
+                "EX-UPPER-219"
+            )
+            await expect(card).to_be_visible()
+            await expect(page.get_by_role("button", name="Spare 50")).to_have_count(0)
+            await card.click()
+            product = page.get_by_role(
+                "dialog", name="Example shared model", exact=True
+            )
+            await expect(
+                product.get_by_role("button", name="First unit")
+            ).to_be_visible()
+            await expect(product.get_by_text("Upper floor", exact=True)).to_be_visible()
+            await expect(
+                product.get_by_role("link", name="Replacement insert")
+            ).to_have_attribute("href", "https://example.com/parts/insert")
+            await product.get_by_role("button", name="Second unit").click()
+            unit = page.get_by_role("dialog", name="Second unit", exact=True)
+            await expect(unit.get_by_text("EX-UPPER-219", exact=True)).to_be_visible()
+            assert page.url.endswith("#equipment/unit/example-upper-unit")
+            await page.reload()
+            await page.get_by_label("API token", exact=True).fill(
+                rust_backend.owner_token
+            )
+            await page.get_by_role("button", name="Connect", exact=True).click()
+            await expect(unit).to_be_visible()
+            await unit.get_by_role("button", name="Example shared model").click()
+            await expect(product).to_be_visible()
+            assert page.url.endswith("#equipment/product/example-shared-model")
+        finally:
+            await browser.close()
 
 
 @pytest.mark.parametrize(

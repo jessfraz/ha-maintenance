@@ -950,6 +950,23 @@ button.equipment-card {
 .equipment-facts > :last-child {
   margin-bottom: 0;
 }
+#equipment-back:not([hidden]) {
+  margin-bottom: 16px;
+}
+.equipment-product-unit {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 2px;
+  padding: 4px 0 8px;
+}
+.equipment-product-unit button {
+  justify-self: start;
+  text-align: start;
+  white-space: normal;
+}
+.equipment-product-unit small {
+  color: var(--muted);
+}
 .equipment-specs {
   display: grid;
   gap: 7px 14px;
