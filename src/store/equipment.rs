@@ -53,6 +53,10 @@ const REVISE_PRODUCT_DEPENDENTS: &str =
 const EQUIPMENT_CATALOG_OMITTED: &str =
     "SELECT id,revision FROM equipment WHERE catalog_owned=1 AND catalog_archived=0
      AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id";
+const RETAINED_CHILD_EXISTS: &str =
+    "SELECT EXISTS (SELECT 1 FROM equipment WHERE catalog_owned=1 AND catalog_archived=0
+     AND json_extract(details,'$.part_of') IN (SELECT value FROM json_each(?))
+     AND id NOT IN (SELECT value FROM json_each(?)))";
 const EQUIPMENT_ARCHIVE: &str =
     "UPDATE equipment SET catalog_archived=1,revision=revision+1 WHERE id=?";
 const LINK_DELETE: &str = "DELETE FROM equipment_tasks WHERE equipment_id=?";
@@ -191,6 +195,7 @@ impl Store {
     ) -> Result<Equipment, Error> {
         input.validate()?;
         ensure_standalone(&input)?;
+        input.details.validate_manufacturer()?;
         let fingerprint = fingerprint("create_equipment", &input)?;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(record) = replay(&mut transaction, actor, key, &fingerprint).await? {
@@ -225,6 +230,9 @@ impl Store {
             return Err(Error::Precondition);
         }
         ensure_app_owned(&current)?;
+        if input.details.manufacturer != current.input.details.manufacturer {
+            input.details.validate_manufacturer()?;
+        }
         if input == current.input {
             return Ok(current);
         }
@@ -449,6 +457,11 @@ fn ensure_standalone(input: &EquipmentInput) -> Result<(), Error> {
             "equipment products are managed through the catalog",
         ));
     }
+    if input.details.part_of.is_some() {
+        return Err(Error::Invalid(
+            "equipment groups are managed through the catalog",
+        ));
+    }
     Ok(())
 }
 
@@ -590,6 +603,32 @@ async fn import_plan(
             Ok((item.input.id.clone(), item))
         })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
+    if !input.archive_missing {
+        // A partial import can turn an existing parent into a child while
+        // omitting and retaining some of its original children.
+        let new_children: Vec<_> = input
+            .catalog
+            .equipment
+            .iter()
+            .filter(|item| item.details.part_of.is_some())
+            .filter_map(|item| {
+                let saved = existing.get(&item.id)?;
+                (saved.catalog_owned
+                    && !saved.catalog_archived
+                    && saved.input.details.part_of.is_none())
+                .then_some(&item.id)
+            })
+            .collect();
+        if !new_children.is_empty()
+            && sqlx::query_scalar::<_, bool>(RETAINED_CHILD_EXISTS)
+                .bind(serde_json::to_string(&new_children)?)
+                .bind(&ids_json)
+                .fetch_one(&mut *connection)
+                .await?
+        {
+            return Err(Error::Invalid("equipment groups cannot be nested"));
+        }
+    }
     let tasks = input
         .catalog
         .equipment

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+- Browse equipment by manufacturer, category, and location. Open an assembly
+  to see the individual parts and their service history.
+- Use a linked Home Assistant device's area for its location. An online device
+  with a different catalog location shows both values.
+- Catalogs can reuse purchase and manual URLs and declare allowed locations.
+  Current and retired equipment retain their previous service history.
+
 ## 0.10.13
 
 - Keep the one-click version repair usable when an older app prevents

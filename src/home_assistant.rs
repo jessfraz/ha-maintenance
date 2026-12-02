@@ -125,6 +125,29 @@ impl From<EntityId> for String {
     }
 }
 
+/// Home Assistant area identifiers are opaque. Labels may change independently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryArea {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistryAvailability {
+    Online,
+    Offline,
+    #[default]
+    Unknown,
+}
+
+impl RegistryAvailability {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RegistryTarget {
@@ -132,11 +155,19 @@ pub enum RegistryTarget {
         id: RegistryId,
         name: String,
         disabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<RegistryArea>,
+        #[serde(default, skip_serializing_if = "RegistryAvailability::is_unknown")]
+        availability: RegistryAvailability,
     },
     Entity {
         id: RegistryId,
         name: String,
         disabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<RegistryArea>,
+        #[serde(default, skip_serializing_if = "RegistryAvailability::is_unknown")]
+        availability: RegistryAvailability,
         entity_id: EntityId,
         device_id: Option<RegistryId>,
     },
@@ -146,6 +177,11 @@ impl RegistryTarget {
         match self {
             Self::Device { id, .. } => (ReferenceKind::Device, id),
             Self::Entity { id, .. } => (ReferenceKind::Entity, id),
+        }
+    }
+    fn area(&self) -> Option<&RegistryArea> {
+        match self {
+            Self::Device { area, .. } | Self::Entity { area, .. } => area.as_ref(),
         }
     }
     fn name(&self) -> &str {
@@ -169,12 +205,23 @@ impl RegistrySnapshot {
         }
         let mut identities = BTreeSet::new();
         for target in &self.targets {
-            if target.name().trim().is_empty()
-                || target.name().chars().count() > 200
-                || target.name().chars().any(char::is_control)
-            {
+            let valid_name = |value: &str| {
+                !value.trim().is_empty()
+                    && value.chars().count() <= 200
+                    && !value.chars().any(char::is_control)
+            };
+            if !valid_name(target.name()) {
                 return Err(Error::Invalid(
                     "registry names must contain 1..200 characters without controls",
+                ));
+            }
+            if let Some(area) = target.area()
+                && (area.id.trim().is_empty()
+                    || area.id.chars().any(char::is_control)
+                    || !valid_name(&area.name))
+            {
+                return Err(Error::Invalid(
+                    "invalid Home Assistant area identity or name",
                 ));
             }
             if !identities.insert(target.identity()) {
@@ -278,12 +325,36 @@ mod tests {
             instance_id: InstanceId::try_from("example-instance".to_owned()).unwrap(),
             base_url: Some(BaseUrl::try_from("https://example.invalid".to_owned()).unwrap()),
             targets: vec![RegistryTarget::Device {
+                area: None,
+                availability: Default::default(),
                 id: RegistryId::try_from("example-device".to_owned()).unwrap(),
                 name: "Example device".into(),
                 disabled: false,
             }],
         }
     }
+    #[tokio::test]
+    async fn old_reports_load_with_unknown_availability_and_no_area() {
+        let original = r#"{"status":"ready","instance_id":"example","base_url":null,
+            "targets":[{"kind":"device","id":"unit","name":"Unit","disabled":false}]}"#;
+        let registry = Registry::default();
+        registry
+            .record(serde_json::from_str(original).unwrap())
+            .await
+            .unwrap();
+        let RegistryCatalog::Ready(catalog) = registry.catalog().await else {
+            panic!("expected an accepted report");
+        };
+        assert!(matches!(
+            catalog.targets[0],
+            RegistryTarget::Device {
+                area: None,
+                availability: crate::home_assistant::RegistryAvailability::Unknown,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn identifiers_and_origins_validate_without_normalizing_registry_identity() {
         for value in [

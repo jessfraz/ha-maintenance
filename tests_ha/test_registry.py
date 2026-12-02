@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import instance_id
@@ -51,6 +52,7 @@ async def test_catalog_uses_real_registry_ids_without_hardware_or_state_inventor
         "id": registered_objects.device_id,
         "name": "Example appliance",
         "disabled": False,
+        "availability": "online",
     }
     assert objects[("entity", registered_objects.registry_id)] == {
         "kind": "entity",
@@ -59,11 +61,151 @@ async def test_catalog_uses_real_registry_ids_without_hardware_or_state_inventor
         "device_id": registered_objects.device_id,
         "name": "Example temperature",
         "disabled": False,
+        "availability": "online",
     }
     assert "excluded-example" not in report_request.body.decode()
     assert report_request.headers["X-Maintenance-System-Actor"] == "ha:integration"
     assert "X-Maintenance-Actor-Id" not in report_request.headers
     assert "X-Maintenance-Owner" not in report_request.headers
+
+
+async def test_area_and_availability_follow_native_registry_changes(
+    hass: HomeAssistant,
+    registered_objects: RegisteredObjects,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
+    entry: MaintenanceConfigEntry,
+    backend: Backend,
+) -> None:
+    areas = ar.async_get(hass)
+    room = areas.async_create("Example A")
+    override = areas.async_create("Example B")
+    device_id = registered_objects.device_id
+    entity_id = registered_objects.entity_id
+
+    async def published() -> tuple[dict, dict]:
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.55)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        targets = {
+            target["id"]: target
+            for target in json.loads(reports(backend)[-1].body)["targets"]
+        }
+        return targets[device_id], targets[registered_objects.registry_id]
+
+    device_registry.async_update_device(device_id, area_id=room.id)
+    device, entity = await published()
+    assert device["area"] == entity["area"] == {"id": room.id, "name": room.name}
+    assert device["availability"] == entity["availability"] == "online"
+
+    entity_registry.async_update_entity(entity_id, area_id=override.id)
+    device, entity = await published()
+    assert device["area"]["id"] == room.id
+    assert entity["area"]["id"] == override.id
+    areas.async_update(override.id, name="Renamed B")
+    _, entity = await published()
+    assert entity["area"] == {"id": override.id, "name": "Renamed B"}
+
+    before = len(reports(backend))
+    hass.states.async_set(entity_id, "42")
+    await published()
+    assert len(reports(backend)) == before
+    hass.states.async_set(entity_id, "unavailable")
+    device, entity = await published()
+    assert device["availability"] == entity["availability"] == "offline"
+
+    areas.async_delete(override.id)
+    hass.states.async_set(entity_id, "42", {"assumed_state": True})
+    device, entity = await published()
+    assert entity["area"]["id"] == room.id
+    assert device["availability"] == entity["availability"] == "unknown"
+
+
+async def test_device_connectivity_overrides_telemetry_and_conflicts_are_unknown(
+    hass: HomeAssistant,
+    registered_objects: RegisteredObjects,
+    entity_registry: er.EntityRegistry,
+    entry: MaintenanceConfigEntry,
+    backend: Backend,
+) -> None:
+    registry_entry = entity_registry.async_get(registered_objects.registry_id)
+    assert registry_entry is not None and registry_entry.config_entry_id
+    source = hass.config_entries.async_get_entry(registry_entry.config_entry_id)
+    assert source is not None
+
+    async def published_availability() -> tuple[str, str]:
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.55)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        report = json.loads(reports(backend)[-1].body)
+        readings = {
+            target["id"]: target["availability"] for target in report["targets"]
+        }
+        return readings[registered_objects.device_id], readings[
+            registered_objects.registry_id
+        ]
+
+    connection = entity_registry.async_get_or_create(
+        "binary_sensor",
+        "test",
+        "example-connection",
+        config_entry=source,
+        device_id=registered_objects.device_id,
+        original_device_class="connectivity",
+    )
+    hass.states.async_set(connection.entity_id, "off")
+    assert await published_availability() == ("offline", "offline")
+    hass.states.async_set(connection.entity_id, "on")
+    assert await published_availability() == ("online", "online")
+    hass.states.async_remove(connection.entity_id)
+    assert await published_availability() == ("unknown", "unknown")
+
+    entity_registry.async_remove(connection.entity_id)
+    other = entity_registry.async_get_or_create(
+        "sensor",
+        "test",
+        "example-other-reading",
+        config_entry=source,
+        device_id=registered_objects.device_id,
+    )
+    hass.states.async_set(other.entity_id, "unavailable")
+    assert await published_availability() == ("unknown", "online")
+    hass.states.async_set(other.entity_id, "1")
+    assert await published_availability() == ("online", "online")
+    hass.states.async_set(other.entity_id, "1", {"restored": True})
+    assert await published_availability() == ("unknown", "online")
+
+
+async def test_availability_changes_during_slow_upload_send_one_current_report(
+    hass: HomeAssistant,
+    registered_objects: RegisteredObjects,
+    entry: MaintenanceConfigEntry,
+    backend: Backend,
+) -> None:
+    entity_id = registered_objects.entity_id
+    await asyncio.sleep(0.55)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    baseline = len(reports(backend))
+    backend.blocked_path = REGISTRY_PATH
+    try:
+        for value in ("unavailable", "1", "unavailable", "2"):
+            hass.states.async_set(entity_id, value)
+            await asyncio.sleep(0.6)
+        assert len(reports(backend)) == baseline + 1
+    finally:
+        backend.response_release.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await asyncio.sleep(0.55)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    updates = reports(backend)[baseline:]
+    assert [
+        next(
+            target["availability"]
+            for target in json.loads(report.body)["targets"]
+            if target["id"] == registered_objects.registry_id
+        )
+        for report in updates
+    ] == ["offline", "online"]
 
 
 async def test_registry_links_follow_renames_deletions_and_shared_item_references(

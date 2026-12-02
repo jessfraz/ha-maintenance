@@ -16,6 +16,7 @@ from homeassistant.config_entries import SOURCE_HASSIO, SOURCE_USER, ConfigEntry
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import instance_id
@@ -1376,6 +1377,8 @@ async def test_real_registry_links_survive_shared_tasks_renames_and_deletions(
     rust_backend: RustBackend,
 ) -> None:
     """Stable associations round-trip through real SQLite and native HA actions."""
+    area = ar.async_get(hass).async_create("Example area")
+    device_registry.async_update_device(registered_objects.device_id, area_id=area.id)
     identity = await instance_id.async_get(hass)
     references = [
         {"kind": "device", "instance_id": identity, "id": registered_objects.device_id},
@@ -1432,6 +1435,8 @@ async def test_real_registry_links_survive_shared_tasks_renames_and_deletions(
         if target["id"] == registered_objects.registry_id
     )
     assert entity["entity_id"] == registered_objects.entity_id
+    assert entity["area"] == {"id": area.id, "name": "Example area"}
+    assert entity["availability"] == "online"
     todo = await hass.services.async_call(
         "todo",
         "get_items",

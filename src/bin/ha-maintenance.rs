@@ -11,7 +11,7 @@ use home_maintenance::{
     equipment::{
         Equipment, EquipmentCatalog, EquipmentId, EquipmentImport, EquipmentImportAction,
         EquipmentImportApply, EquipmentImportPlan, EquipmentInput, MAX_PHOTO_BYTES, PhotoDigest,
-        photo_digest,
+        photo_digest, source::EquipmentCatalogSource,
     },
     home_assistant::{RegistryCatalog, RegistryReport},
     installation::{InstallationReport, PresenceReport},
@@ -954,12 +954,12 @@ fn read_equipment_catalog(path: &std::path::Path) -> Result<EquipmentCatalog, Fa
     if path.as_os_str() == "-" {
         return Err(Failure::local("invalid_arguments"));
     }
-    let mut catalog: EquipmentCatalog = Input {
+    let source: EquipmentCatalogSource = Input {
         input: path.to_owned(),
     }
     .read()?;
-    catalog
-        .validate()
+    let catalog = source
+        .resolve()
         .map_err(|_| Failure::local("invalid_input"))?;
     for sha in catalog.photo_digests() {
         read_catalog_photo(path, sha)?;

@@ -104,9 +104,14 @@
           <button id="add-equipment" type="button">Add equipment</button>
         </div>
         <div class="equipment-toolbar">
-          <label for="equipment-search">Search<input id="equipment-search" type="search" placeholder="Name, model, or location" autocomplete="off"></label>
-          <label for="equipment-category-filter">Category<select id="equipment-category-filter"><option value="">All categories</option></select></label>
+          <label for="equipment-search">Search<input id="equipment-search" type="search" placeholder="Name, model, or serial number" autocomplete="off"></label>
+          <label for="equipment-manufacturer-filter">Manufacturer<select id="equipment-manufacturer-filter"><option value="">All</option></select></label>
+          <label for="equipment-location-filter">Location<select id="equipment-location-filter"><option value="">All</option></select></label>
+          <label for="equipment-category-filter">Category<select id="equipment-category-filter"><option value="">All</option></select></label>
+        </div>
+        <div class="equipment-visibility">
           <label class="equipment-check" for="equipment-retired"><input id="equipment-retired" type="checkbox">Show retired</label>
+          <label class="equipment-check" for="equipment-archived"><input id="equipment-archived" type="checkbox">Show archived</label>
         </div>
         <p id="equipment-status" class="muted" role="status"></p>
         <p id="equipment-error" role="alert"></p>
@@ -169,12 +174,11 @@
             <label>Location<input name="location" maxlength="200" autocomplete="off"></label>
             <label>Category<input name="category" list="equipment-categories" maxlength="200" autocomplete="off"></label>
             <datalist id="equipment-categories"></datalist>
-            <label>Manufacturer<input name="manufacturer" maxlength="200" autocomplete="off"></label>
+            <label>Manufacturer<select name="manufacturer"><option value="">Unknown</option></select></label>
             <label>Model<input name="model" maxlength="200" autocomplete="off"></label>
             <label>Serial number<input name="serial" maxlength="200" autocomplete="off"></label>
             <label>Status<select name="status">
-              <option value="">Unknown</option><option value="installed">Installed</option>
-              <option value="owned">Owned</option><option value="ordered">Ordered</option>
+              <option value="current">Current</option>
               <option value="retired">Retired</option>
             </select></label>
           </div>

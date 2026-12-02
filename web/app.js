@@ -28,7 +28,7 @@ let parentPrefix = null;
 let metadataRowId = 0;
 let haRegistry = { status: "not_connected" };
 let haTargets = new Map();
-let haRegistryRequest = 0;
+let haRegistryRequest = null;
 let haRegistryLoading = false;
 let haRegistryFailed = false;
 let editorReferences = [];
@@ -403,28 +403,27 @@ function renderHomeAssistantEditor() {
   }
 }
 
-async function loadHomeAssistantRegistry() {
-  if (!isOwner) return;
-  const generation = ++haRegistryRequest;
+function loadHomeAssistantRegistry() {
+  if (!isOwner) return Promise.resolve(null);
+  if (haRegistryRequest) return haRegistryRequest;
   haRegistryLoading = true;
   renderHomeAssistantEditor();
-  try {
-    const registry = await api("v1/home-assistant/registry");
-    if (generation !== haRegistryRequest) return;
+  haRegistryRequest = api("v1/home-assistant/registry").then((registry) => {
     haRegistry = registry;
     haTargets = new Map((registry.targets || []).map((target) =>
       [`${target.kind}/${target.id}`, target]));
     haRegistryFailed = false;
-  } catch {
-    if (generation !== haRegistryRequest) return;
+    return registry;
+  }).catch(() => {
     haRegistryFailed = true;
-  } finally {
-    if (generation === haRegistryRequest) {
-      haRegistryLoading = false;
-      renderHomeAssistantEditor();
-      renderHomeAssistantDetail();
-    }
-  }
+    return null;
+  }).finally(() => {
+    haRegistryRequest = null;
+    haRegistryLoading = false;
+    renderHomeAssistantEditor();
+    renderHomeAssistantDetail();
+  });
+  return haRegistryRequest;
 }
 
 // Location and group often match ("Exterior"); show a shared value once.
@@ -1628,6 +1627,7 @@ async function loadInstallation(check = false) {
 function renderSystem(system) {
   isOwner = system.credential_role === "owner";
   canManageInstructions = system.can_manage_instructions === true;
+  equipment.setManufacturerOptions(system.equipment_manufacturers);
   byId("schedule-kind").querySelector('[value="instruction"]').disabled =
     !canManageInstructions;
   byId("add").hidden = !isOwner || !byId("equipment-view").hidden;

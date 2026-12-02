@@ -11,9 +11,10 @@ from uuid import UUID
 
 from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import EVENT_CORE_CONFIG_UPDATE
-from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, EVENT_STATE_CHANGED
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import instance_id
@@ -25,7 +26,12 @@ from homeassistant.util import dt as dt_util
 from .client import Actor, MaintenanceClient, ResponseTooLarge
 from .const import CONF_ADDON_SLUG, DOMAIN, SUMMARY_KEYS
 from .models import MaintenanceData, MaintenanceItem
-from .registry import describe_references, registry_payload, unavailable_payload
+from .registry import (
+    availability_evidence,
+    describe_references,
+    registry_payload,
+    unavailable_payload,
+)
 from .repairs import MaintenanceRepairs
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,6 +81,7 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
         self._version = version
         self._instance_id: str | None = None
         self._registry_lock = asyncio.Lock()
+        self._registry_dirty = False
         self._registry_debouncer = Debouncer(
             hass,
             _LOGGER,
@@ -99,7 +106,25 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
         self._entry.async_on_unload(
             self.hass.bus.async_listen(EVENT_CORE_CONFIG_UPDATE, self._registry_updated)
         )
+        self._entry.async_on_unload(
+            self.hass.bus.async_listen(
+                ar.EVENT_AREA_REGISTRY_UPDATED, self._registry_updated
+            )
+        )
+        self._entry.async_on_unload(
+            self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._availability_changed)
+        )
         self._entry.async_on_unload(self._registry_debouncer.async_shutdown)
+
+    @callback
+    def _availability_changed(self, event: Event[EventStateChangedData]) -> None:
+        entry = er.async_get(self.hass).async_get(event.data["entity_id"])
+        if entry is None or entry.disabled_by is not None:
+            return
+        if availability_evidence(
+            entry, event.data["old_state"]
+        ) != availability_evidence(entry, event.data["new_state"]):
+            self._registry_updated(event)
 
     @callback
     def _registry_updated[T: Mapping[str, object]](self, event: Event[T]) -> None:
@@ -112,6 +137,9 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
             return
         # Registry names are projected locally, even when backend items are unchanged.
         self.async_update_listeners()
+        if self._registry_lock.locked():
+            self._registry_dirty = True
+            return
         self._entry.async_create_background_task(
             self.hass, self.async_report_registry(), "Maintenance registry update"
         )
@@ -163,27 +191,36 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
     async def async_report_registry(self) -> None:
         """Publish optional HA metadata without affecting task availability."""
         async with self._registry_lock:
-            if (
-                self._entry.state is not ConfigEntryState.LOADED
-                or self._instance_id is None
-            ):
-                return
+            self._registry_dirty = False
             try:
-                payload = registry_payload(self.hass, self._instance_id)
-            except HomeAssistantError, ValueError:
-                payload = unavailable_payload(self._instance_id, "unavailable")
-            try:
-                response = await self.client.request(
-                    "PUT",
-                    "/v1/integration/registry",
-                    body=payload,
-                    actor=Actor(system_actor="ha:integration"),
-                )
-            except ClientError, TimeoutError, ResponseTooLarge:
-                _LOGGER.debug("Cannot send the Home Assistant registry catalog")
-                return
-            if response.status != 204:
-                _LOGGER.debug("The backend could not accept its registry catalog")
+                await self._async_publish_registry()
+            finally:
+                # Fold changes during this upload into one fresh, debounced report.
+                if self._registry_dirty:
+                    self._registry_debouncer.async_schedule_call()
+
+    async def _async_publish_registry(self) -> None:
+        if (
+            self._entry.state is not ConfigEntryState.LOADED
+            or self._instance_id is None
+        ):
+            return
+        try:
+            payload = registry_payload(self.hass, self._instance_id)
+        except HomeAssistantError, ValueError:
+            payload = unavailable_payload(self._instance_id, "unavailable")
+        try:
+            response = await self.client.request(
+                "PUT",
+                "/v1/integration/registry",
+                body=payload,
+                actor=Actor(system_actor="ha:integration"),
+            )
+        except ClientError, TimeoutError, ResponseTooLarge:
+            _LOGGER.debug("Cannot send the Home Assistant registry catalog")
+            return
+        if response.status != 204:
+            _LOGGER.debug("The backend could not accept its registry catalog")
 
     async def _async_items(self) -> tuple[MaintenanceItem, ...]:
         """Follow the service's cursor without silently dropping later tasks."""
