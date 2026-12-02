@@ -51,6 +51,13 @@ links to its existing maintenance tasks. Connected devices are optional.
 Equipment records have no schedule. A task link preserves the task's due
 date and completion history.
 
+Home Assistant Repairs flags online equipment from recognized hardware
+integrations after repeated online observations with no Equipment link to the
+device or its entities. Open the
+Repair to reach Equipment, then link the device to an existing item or add an
+item. Home Assistant's Ignore action hides the Repair while that finding
+remains open. Presence trackers, virtual devices, and services are excluded.
+
 Add equipment in the app or manage it in a [private JSON catalog](docs/cli.md#equipment-catalog).
 Use catalog sync to review changes before applying them. Keep real photos,
 serial numbers, and records out of this repository.

@@ -3469,6 +3469,118 @@ async fn get_registry(f: &Fixture) -> home_maintenance::home_assistant::Registry
 }
 
 #[tokio::test]
+async fn equipment_link_snapshot_is_complete_instance_scoped_and_integration_only() {
+    use home_maintenance::{
+        equipment::{
+            EquipmentCatalog, EquipmentDetails, EquipmentImport, EquipmentImportApply,
+            EquipmentInput,
+        },
+        home_assistant::{EquipmentLinks, HomeAssistantReference, ReferenceKind},
+    };
+
+    let f = Fixture::new().await;
+    let linked = example_ha_reference(ReferenceKind::Device, "example-device");
+    let entity = example_ha_reference(ReferenceKind::Entity, "example-entity");
+    let archived = example_ha_reference(ReferenceKind::Device, "example-archived-device");
+    let foreign = HomeAssistantReference {
+        instance_id: "another-instance".to_owned().try_into().unwrap(),
+        ..linked.clone()
+    };
+    let record = |id: &str, links| EquipmentInput {
+        id: id.to_owned().try_into().unwrap(),
+        details: EquipmentDetails {
+            name: "Example equipment".into(),
+            category: None,
+            location: None,
+            manufacturer: None,
+            model: None,
+            serial: None,
+            status: Default::default(),
+            part_of: None,
+            specs: vec![],
+            resources: vec![],
+            reorder_url: None,
+            home_assistant: links,
+        },
+        item_ids: vec![],
+        photo_sha256: None,
+        product_id: None,
+        overrides: None,
+    };
+    let active = vec![
+        record(
+            "example-link-one",
+            vec![linked.clone(), entity.clone(), foreign],
+        ),
+        record("example-link-two", vec![linked.clone()]),
+    ];
+    let actor = Actor::User {
+        id: "example-owner".into(),
+        name: "Example owner".into(),
+    };
+    let mut initial = active.clone();
+    initial.push(record("example-archive", vec![archived]));
+    for (key, equipment) in [("create-example", initial), ("archive-example", active)] {
+        let catalog = EquipmentCatalog {
+            equipment,
+            products: vec![],
+        };
+        let preview = f
+            .store
+            .preview_equipment_import(EquipmentImport {
+                catalog: catalog.clone(),
+                archive_missing: true,
+            })
+            .await
+            .unwrap();
+        f.store
+            .apply_equipment_import(
+                EquipmentImportApply {
+                    input: EquipmentImport {
+                        catalog,
+                        archive_missing: true,
+                    },
+                    preview_token: preview.preview_token,
+                },
+                &actor,
+                key,
+            )
+            .await
+            .unwrap();
+    }
+
+    let url = format!(
+        "{}/v1/integration/equipment-links?instance_id=example-instance",
+        f.origin
+    );
+    for (token, system) in [(OWNER, "ha:integration"), (INTEGRATION, "ha:automation")] {
+        let response = f
+            .client
+            .get(&url)
+            .bearer_auth(token)
+            .header("X-Maintenance-System-Actor", system)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    let response = f
+        .client
+        .get(url)
+        .bearer_auth(INTEGRATION)
+        .header("X-Maintenance-System-Actor", "ha:integration")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let snapshot: EquipmentLinks = response.json().await.unwrap();
+    assert_eq!(snapshot.instance_id, linked.instance_id);
+    assert_eq!(snapshot.references, [linked, entity]);
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn home_assistant_references_are_scoped_many_to_many_and_preserved_by_item_lifecycle() {
     use home_maintenance::home_assistant::{ReferenceKind, RegistryCatalog};
     let f = Fixture::new().await;

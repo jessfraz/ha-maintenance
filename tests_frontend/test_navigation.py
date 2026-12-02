@@ -10,6 +10,7 @@ from tests_ha.test_rust_backend import rust_backend as rust_backend
 TASK = "example-clean-filter"
 EQUIPMENT = "example-filter"
 PANEL_PREFIX = "/app/example-maintenance"
+INGRESS_PREFIX = "/api/hassio_ingress/example-session/"
 
 
 async def seed(hass: HomeAssistant, backend: RustBackend) -> None:
@@ -212,7 +213,7 @@ async def panel(route: Route) -> None:
             }}
           }});
           addEventListener('popstate', publish);
-          iframe.src = '/';
+          iframe.src = {INGRESS_PREFIX!r};
           </script>""",
     )
 
@@ -228,6 +229,23 @@ async def test_home_assistant_panel_owns_the_visible_route(
         browser = await playwright.chromium.launch()
         try:
             page = await browser.new_page(viewport={"width": 1280, "height": 900})
+
+            async def forward_ingress(route: Route) -> None:
+                suffix = route.request.url.removeprefix(
+                    rust_backend.origin + INGRESS_PREFIX
+                )
+                response = await route.fetch(url=f"{rust_backend.origin}/{suffix}")
+                if route.request.resource_type == "document":
+                    html = (await response.text()).replace(
+                        '<base href="/">', f'<base href="{INGRESS_PREFIX}">'
+                    )
+                    await route.fulfill(response=response, body=html)
+                else:
+                    await route.fulfill(response=response)
+
+            await page.route(
+                f"{rust_backend.origin}{INGRESS_PREFIX}**", forward_ingress
+            )
             await page.route(
                 lambda url: url == base or url.startswith(f"{base}/"), panel
             )

@@ -65,6 +65,16 @@ pub struct HomeAssistantReference {
     pub id: RegistryId,
 }
 
+pub(crate) const MAX_REGISTRY_TARGETS: usize = 20_000;
+
+/// The adapter's exact equipment links for one Home Assistant instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EquipmentLinks {
+    pub instance_id: InstanceId,
+    pub references: Vec<HomeAssistantReference>,
+}
+
 /// Only a configured HTTP(S) origin may be used for Home Assistant links.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String", into = "String")]
@@ -200,7 +210,7 @@ pub struct RegistrySnapshot {
 }
 impl RegistrySnapshot {
     fn validate(&self) -> Result<(), Error> {
-        if self.targets.len() > 20_000 {
+        if self.targets.len() > MAX_REGISTRY_TARGETS {
             return Err(Error::Invalid("registry supports at most 20000 targets"));
         }
         let mut identities = BTreeSet::new();

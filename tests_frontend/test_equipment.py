@@ -137,6 +137,14 @@ async def populate_equipment(hass: HomeAssistant, backend: RustBackend) -> None:
             "model": "TM-m30 (M335A)",
             "category": "Printers",
             "item_ids": ["example-printer-paper-tray"],
+            "reorder_url": "https://example.com/printer",
+            "resources": [
+                {
+                    "kind": "reorder",
+                    "label": "Thermal paper",
+                    "url": "https://example.com/paper",
+                }
+            ],
         },
         {
             "id": "example-other-printer",
@@ -263,6 +271,16 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await sensor.get_by_role("button", name="Workshop controller").click()
             await workshop.get_by_role("button", name="Receipt Printer").click()
             printer = page.get_by_role("dialog", name="Receipt Printer")
+            await expect(
+                printer.get_by_role("link", name="Original product")
+            ).to_have_attribute("href", "https://example.com/printer")
+            supplies = printer.locator("section").filter(
+                has=page.get_by_role("heading", name="Replacement parts & supplies")
+            )
+            await expect(supplies.get_by_role("link")).to_have_count(1)
+            await expect(
+                supplies.get_by_role("link", name="Thermal paper")
+            ).to_have_attribute("href", "https://example.com/paper")
             await expect(printer.locator("#equipment-place")).to_have_text(
                 "Garage · Epson · TM-m30 (M335A)"
             )

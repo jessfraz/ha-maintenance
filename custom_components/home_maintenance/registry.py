@@ -3,6 +3,7 @@
 import json
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from itertools import chain
 from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlencode
@@ -68,6 +69,14 @@ class UnavailableRegistry(TypedDict):
     status: Literal["unavailable"]
     instance_id: str
     reason: Literal["limit_exceeded", "unavailable"]
+
+
+@dataclass(frozen=True, slots=True)
+class RegistrySnapshot:
+    """A bounded report for transport and optional local reconciliation."""
+
+    payload: bytes
+    ready: ReadyRegistry | None = None
 
 
 def base_url(hass: HomeAssistant) -> str | None:
@@ -152,7 +161,7 @@ def _area(areas: ar.AreaRegistry, area_id: str | None) -> Area | None:
     return {"id": entry.id, "name": _display_name(entry.name, entry.id)}
 
 
-def registry_payload(hass: HomeAssistant, instance_id: str) -> bytes:
+def registry_snapshot(hass: HomeAssistant, instance_id: str) -> RegistrySnapshot:
     """Serialize one complete, bounded snapshot; an over-limit snapshot is unusable."""
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
@@ -163,7 +172,7 @@ def registry_payload(hass: HomeAssistant, instance_id: str) -> bytes:
     observed: defaultdict[str, set[Availability]] = defaultdict(set)
     for device in chain(devices.devices, devices.child_devices):
         if len(targets) == MAX_REGISTRY_TARGETS:
-            return unavailable_payload(instance_id, "limit_exceeded")
+            return RegistrySnapshot(unavailable_payload(instance_id, "limit_exceeded"))
         device_target: DeviceTarget = {
             "kind": "device",
             "id": device.id,
@@ -177,7 +186,7 @@ def registry_payload(hass: HomeAssistant, instance_id: str) -> bytes:
         targets.append(device_target)
     for entry in entities.entities.values():
         if len(targets) == MAX_REGISTRY_TARGETS:
-            return unavailable_payload(instance_id, "limit_exceeded")
+            return RegistrySnapshot(unavailable_payload(instance_id, "limit_exceeded"))
         parent = by_device.get(entry.device_id) if entry.device_id else None
         disabled = entry.disabled_by is not None
         state = hass.states.get(entry.entity_id)
@@ -227,8 +236,8 @@ def registry_payload(hass: HomeAssistant, instance_id: str) -> bytes:
     }
     payload = json.dumps(report, separators=(",", ":"), ensure_ascii=False).encode()
     if len(payload) > MAX_REGISTRY_BYTES:
-        return unavailable_payload(instance_id, "limit_exceeded")
-    return payload
+        return RegistrySnapshot(unavailable_payload(instance_id, "limit_exceeded"))
+    return RegistrySnapshot(payload, report)
 
 
 def unavailable_payload(
