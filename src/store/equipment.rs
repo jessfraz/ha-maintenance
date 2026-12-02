@@ -45,6 +45,11 @@ const PRODUCT_UPSERT: &str =
      ON CONFLICT(id) DO UPDATE SET definition=excluded.definition,photo_sha256=excluded.photo_sha256
      WHERE equipment_products.definition <> excluded.definition";
 const PRODUCTS_FOR_IMPORT: &str = "SELECT definition FROM equipment_products WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id";
+const PRODUCT_DEPENDENTS: &str =
+    "SELECT id,revision FROM equipment WHERE product_id IN (SELECT value FROM json_each(?))
+     AND id NOT IN (SELECT value FROM json_each(?)) AND (?=0 OR catalog_archived=1) ORDER BY id";
+const REVISE_PRODUCT_DEPENDENTS: &str =
+    "UPDATE equipment SET revision=revision+1 WHERE id IN (SELECT value FROM json_each(?))";
 const EQUIPMENT_CATALOG_OMITTED: &str =
     "SELECT id,revision FROM equipment WHERE catalog_owned=1 AND catalog_archived=0
      AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id";
@@ -350,6 +355,19 @@ impl Store {
                 _ => {}
             }
         }
+        let dependents: Vec<_> = report
+            .equipment
+            .iter()
+            .skip(input.catalog.equipment.len())
+            .filter(|entry| entry.action == EquipmentImportAction::Update)
+            .map(|entry| &entry.id)
+            .collect();
+        if !dependents.is_empty() {
+            sqlx::query(REVISE_PRODUCT_DEPENDENTS)
+                .bind(serde_json::to_string(&dependents)?)
+                .execute(&mut *transaction)
+                .await?;
+        }
         for entry in report
             .equipment
             .iter()
@@ -580,6 +598,14 @@ async fn import_plan(
         .collect();
     let found = task_ids(connection, &tasks).await?;
     let products = input.catalog.products_by_id();
+    let stored_products = if products.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar::<_, String>(PRODUCTS_FOR_IMPORT)
+            .bind(serde_json::to_string(&products.keys().collect::<Vec<_>>())?)
+            .fetch_all(&mut *connection)
+            .await?
+    };
     let mut equipment: Vec<_> = input
         .catalog
         .equipment
@@ -621,13 +647,44 @@ async fn import_plan(
         .collect();
     if input.archive_missing {
         let omitted: Vec<(String, i64)> = sqlx::query_as(EQUIPMENT_CATALOG_OMITTED)
-            .bind(ids_json)
+            .bind(&ids_json)
             .fetch_all(&mut *connection)
             .await?;
         for (id, revision) in omitted {
             equipment.push(EquipmentImportEntry {
                 id: EquipmentId::try_from(id).map_err(|_| Error::Corrupt)?,
                 action: EquipmentImportAction::Archive,
+                revision: Some(revision),
+                missing_tasks: Vec::new(),
+                app_owned_conflict: false,
+            });
+        }
+    }
+    let stored = stored_products
+        .iter()
+        .map(|record| {
+            let product: EquipmentProduct = serde_json::from_str(record)?;
+            Ok((product.id.clone(), product))
+        })
+        .collect::<Result<BTreeMap<_, _>, Error>>()?;
+    let changed: Vec<_> = products
+        .iter()
+        .filter(|(id, product)| stored.get(*id) != Some(**product))
+        .map(|(id, _)| id)
+        .collect();
+    if !changed.is_empty() {
+        // Shared fields are part of each unit's read representation and ETag.
+        // Active omitted units in archive mode are already in the plan above.
+        let dependents: Vec<(String, i64)> = sqlx::query_as(PRODUCT_DEPENDENTS)
+            .bind(serde_json::to_string(&changed)?)
+            .bind(&ids_json)
+            .bind(input.archive_missing)
+            .fetch_all(&mut *connection)
+            .await?;
+        for (id, revision) in dependents {
+            equipment.push(EquipmentImportEntry {
+                id: EquipmentId::try_from(id).map_err(|_| Error::Corrupt)?,
+                action: EquipmentImportAction::Update,
                 revision: Some(revision),
                 missing_tasks: Vec::new(),
                 app_owned_conflict: false,
@@ -649,10 +706,6 @@ async fn import_plan(
     let preview = if products.is_empty() {
         fingerprint("preview_equipment", &(input, &equipment))?
     } else {
-        let stored_products: Vec<String> = sqlx::query_scalar(PRODUCTS_FOR_IMPORT)
-            .bind(serde_json::to_string(&products.keys().collect::<Vec<_>>())?)
-            .fetch_all(connection)
-            .await?;
         fingerprint(
             "preview_equipment_products",
             &(input, &equipment, stored_products),

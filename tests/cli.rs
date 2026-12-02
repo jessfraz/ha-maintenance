@@ -359,10 +359,19 @@ async fn equipment_product_upgrade_preserves_units_on_each_page_and_after_restar
     changed.equipment.remove(0);
     changed.products[0].reorder_url = Some("https://example.com/revised-filter".into());
     std::fs::write(&catalog_file, json(&changed)).unwrap();
-    success::<EquipmentImportPlan>(
+    let changed_plan = success::<EquipmentImportPlan>(
         service.call(&["equipment", "sync", "--input", file], ""),
         200,
-    );
+    )
+    .body;
+    assert_eq!(changed_plan.equipment.len(), 2);
+    let affected = changed_plan
+        .equipment
+        .iter()
+        .find(|entry| entry.id == legacy.equipment[0].id)
+        .unwrap();
+    assert_eq!(affected.action, EquipmentImportAction::Update);
+    assert_eq!(affected.revision, Some(first.items[0].revision));
     let stale = client
         .post(format!("{}/v1/equipment-imports", service.url))
         .bearer_auth(TOKEN)
@@ -384,6 +393,7 @@ async fn equipment_product_upgrade_preserves_units_on_each_page_and_after_restar
     .body;
     assert!(active.product.is_none());
     assert!(active.input.product_id.is_none());
+    assert_eq!(active.revision, first.items[0].revision + 1);
     assert_eq!(
         active.input.details.reorder_url,
         changed.products[0].reorder_url
