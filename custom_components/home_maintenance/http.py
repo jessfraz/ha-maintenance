@@ -17,7 +17,9 @@ _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 _CHECKLIST_ROUTE = re.compile(rf"items/{ITEM_ID.pattern}/checklist/{_UUID}")
 _REORDER_ROUTE = re.compile(rf"items/{ITEM_ID.pattern}/reorders")
 _TASK_EQUIPMENT_ROUTE = re.compile(rf"items/{ITEM_ID.pattern}/equipment")
+_EQUIPMENT_ROUTE = re.compile(rf"equipment/{ITEM_ID.pattern}")
 _EQUIPMENT_PHOTO_ROUTE = re.compile(rf"equipment/{ITEM_ID.pattern}/photo")
+_PRODUCT_PHOTO_ROUTE = re.compile(rf"equipment-products/{ITEM_ID.pattern}/photo")
 _CATALOG_PHOTO_ROUTE = re.compile(r"equipment-photos/[0-9a-f]{64}")
 _MAX_PHOTO_BYTES = 5 * 1024 * 1024
 _MAX_CATALOG_BYTES = 512 * 1024
@@ -26,9 +28,10 @@ _ROUTES = (
     (re.compile(r"summary|system|health"), frozenset({"GET"})),
     (re.compile(r"home-assistant/registry"), frozenset({"GET"})),
     (re.compile(r"equipment"), frozenset({"GET", "POST"})),
-    (re.compile(rf"equipment/{ITEM_ID.pattern}"), frozenset({"GET", "PUT"})),
+    (_EQUIPMENT_ROUTE, frozenset({"GET", "PUT"})),
     (re.compile(rf"equipment/{ITEM_ID.pattern}/tasks"), frozenset({"GET"})),
     (_EQUIPMENT_PHOTO_ROUTE, frozenset({"GET", "PUT", "DELETE"})),
+    (_PRODUCT_PHOTO_ROUTE, frozenset({"GET"})),
     (_CATALOG_PHOTO_ROUTE, frozenset({"PUT"})),
     (_TASK_EQUIPMENT_ROUTE, frozenset({"GET"})),
     (re.compile(r"equipment-imports(?:/preview)?"), frozenset({"POST"})),
@@ -47,6 +50,7 @@ _ROUTES = (
 )
 _LIST_QUERY = {"archived", "limit", "page_token"}
 _EVENT_QUERY = {"limit", "page_token"}
+_EQUIPMENT_QUERY = _EVENT_QUERY | {"include_product"}
 _REORDER_QUERY = {"status", "limit", "page_token"}
 
 
@@ -78,12 +82,12 @@ class MaintenanceView(HomeAssistantView):
         if request.method == "GET":
             if path == "items":
                 allowed_query = _LIST_QUERY
-            elif (
-                path.endswith("/events")
-                or path == "equipment"
-                or _TASK_EQUIPMENT_ROUTE.fullmatch(path)
-            ):
+            elif path.endswith("/events"):
                 allowed_query = _EVENT_QUERY
+            elif path == "equipment" or _TASK_EQUIPMENT_ROUTE.fullmatch(path):
+                allowed_query = _EQUIPMENT_QUERY
+            elif _EQUIPMENT_ROUTE.fullmatch(path):
+                allowed_query = {"include_product"}
             elif path == "reorders":
                 allowed_query = _REORDER_QUERY
         if len(request.query_string) > 4096 or request.query.keys() - allowed_query:
@@ -112,6 +116,7 @@ class MaintenanceView(HomeAssistantView):
         )
         photo_get = request.method == "GET" and bool(
             _EQUIPMENT_PHOTO_ROUTE.fullmatch(path)
+            or _PRODUCT_PHOTO_ROUTE.fullmatch(path)
         )
         if photo_put and request.headers.get("Content-Type") != "image/png":
             raise web.HTTPUnsupportedMediaType

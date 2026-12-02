@@ -336,10 +336,19 @@ enum Reorders {
 }
 #[derive(Subcommand)]
 enum EquipmentCommand {
-    List(PageArgs),
+    List {
+        #[command(flatten)]
+        page: PageArgs,
+        /// Include each unit's shared product definition.
+        #[arg(long)]
+        include_product: bool,
+    },
     Get {
         #[arg(value_parser = parse_equipment_id)]
         id: EquipmentId,
+        /// Include the unit's shared product definition.
+        #[arg(long)]
+        include_product: bool,
     },
     Create {
         #[command(flatten)]
@@ -611,7 +620,7 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             std::io::stdout().lock(),
             &CatalogValidation {
                 equipment: catalog.equipment.len(),
-                photos: catalog_photos(&catalog).len(),
+                photos: catalog.photo_digests().len(),
             },
         );
     }
@@ -665,15 +674,26 @@ async fn run(cli: Cli) -> Result<(), Failure> {
             .await
         }
         Command::Equipment(command) => match command {
-            EquipmentCommand::List(page) => {
-                send::<Page<Equipment>>(page.apply(api.request(Method::GET, "/v1/equipment")?))
-                    .await
+            EquipmentCommand::List {
+                page,
+                include_product,
+            } => {
+                let mut request = page.apply(api.request(Method::GET, "/v1/equipment")?);
+                if include_product {
+                    request = request.query(&[("include_product", true)]);
+                }
+                send::<Page<Equipment>>(request).await
             }
-            EquipmentCommand::Get { id } => {
-                send::<Equipment>(
-                    api.request(Method::GET, &format!("/v1/equipment/{}", id.as_ref()))?,
-                )
-                .await
+            EquipmentCommand::Get {
+                id,
+                include_product,
+            } => {
+                let mut request =
+                    api.request(Method::GET, &format!("/v1/equipment/{}", id.as_ref()))?;
+                if include_product {
+                    request = request.query(&[("include_product", true)]);
+                }
+                send::<Equipment>(request).await
             }
             EquipmentCommand::Create { input, key } => {
                 send::<Equipment>(body::<EquipmentInput>(
@@ -897,14 +917,6 @@ struct CatalogValidation {
     photos: usize,
 }
 
-fn catalog_photos(catalog: &EquipmentCatalog) -> std::collections::BTreeSet<&PhotoDigest> {
-    catalog
-        .equipment
-        .iter()
-        .filter_map(|item| item.photo_sha256.as_ref())
-        .collect()
-}
-
 fn read_photo(file: &std::path::Path) -> Result<Vec<u8>, Failure> {
     if !std::fs::symlink_metadata(file)
         .map_err(|_| Failure::local("input_read_failed"))?
@@ -949,7 +961,7 @@ fn read_equipment_catalog(path: &std::path::Path) -> Result<EquipmentCatalog, Fa
     catalog
         .validate()
         .map_err(|_| Failure::local("invalid_input"))?;
-    for sha in catalog_photos(&catalog) {
+    for sha in catalog.photo_digests() {
         read_catalog_photo(path, sha)?;
     }
     Ok(catalog)
@@ -993,7 +1005,7 @@ async fn sync_equipment(
     {
         return write_json(std::io::stdout().lock(), &output);
     }
-    let expected_photos = catalog_photos(&input.catalog);
+    let expected_photos = input.catalog.photo_digests();
     for sha in &plan.missing_photos {
         if !expected_photos.contains(sha) {
             return Err(Failure::local("unrequested_photo"));

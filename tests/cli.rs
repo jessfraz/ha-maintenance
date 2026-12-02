@@ -1,6 +1,8 @@
 use std::{
+    fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener},
+    path::Path,
     process::{Command, Output, Stdio},
     sync::{
         Arc,
@@ -14,7 +16,8 @@ use std::{
 use home_maintenance::{
     api::{self, Context},
     equipment::{
-        Equipment, EquipmentCatalog, EquipmentImportAction, EquipmentImportPlan, photo_digest,
+        Equipment, EquipmentCatalog, EquipmentImport, EquipmentImportAction, EquipmentImportApply,
+        EquipmentImportPlan, EquipmentOverrides, EquipmentProduct, photo_digest,
     },
     models::{
         Completion, CreateItem, ImportCatalog, Item, Migration, MigrationReport, Page, Reorder,
@@ -24,6 +27,7 @@ use home_maintenance::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use sqlx::{ConnectOptions, migrate::Migrator, sqlite::SqliteConnectOptions};
 
 const TOKEN: &str = "example-cli-owner-credential-at-least-32-characters";
 const EQUIPMENT_PNG: &[u8] = &[
@@ -120,14 +124,16 @@ fn json(value: &impl Serialize) -> String {
 }
 
 struct Service {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     store: Store,
     server: dropshot::HttpServer<Arc<Context>>,
     url: String,
 }
 impl Service {
     async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        Self::open(tempfile::tempdir().unwrap()).await
+    }
+    async fn open(directory: tempfile::TempDir) -> Self {
         let store = Store::open(&directory.path().join("maintenance.sqlite3"))
             .await
             .unwrap();
@@ -138,7 +144,7 @@ impl Service {
         .unwrap();
         let url = format!("http://{}", server.local_addr());
         Self {
-            _directory: directory,
+            directory,
             store,
             server,
             url,
@@ -147,10 +153,257 @@ impl Service {
     fn call(&self, args: &[&str], input: &str) -> Output {
         binary(&self.url, args, input, Some(TOKEN))
     }
+    async fn restart(self) -> Self {
+        self.server.close().await.unwrap();
+        self.store.close().await.unwrap();
+        Self::open(self.directory).await
+    }
     async fn finish(self) {
         self.server.close().await.unwrap();
         self.store.close().await.unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn equipment_product_upgrade_preserves_units_on_each_page_and_after_restart() {
+    let mut legacy: EquipmentCatalog =
+        serde_json::from_str(include_str!("../config/equipment.example.json")).unwrap();
+    legacy.equipment[0].details.name = "First cleaner".into();
+    legacy.equipment[0].details.serial = Some("example-01".into());
+    let database = tempfile::tempdir().unwrap();
+    let v1_migrations = tempfile::tempdir().unwrap();
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files = fs::read_dir(&migrations)
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect::<Vec<_>>();
+    files.sort();
+    for file in files.into_iter().take(5) {
+        fs::copy(migrations.join(&file), v1_migrations.path().join(file)).unwrap();
+    }
+    let mut connection = SqliteConnectOptions::new()
+        .filename(database.path().join("maintenance.sqlite3"))
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    Migrator::new(v1_migrations.path())
+        .await
+        .unwrap()
+        .run(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO equipment(id, details, revision, catalog_owned) VALUES(?, ?, 7, 1)")
+        .bind(legacy.equipment[0].id.as_ref())
+        .bind(json(&legacy.equipment[0].details))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    drop(connection);
+    let service = Service::open(database).await;
+    let prior = success::<Equipment>(
+        service.call(&["equipment", "get", legacy.equipment[0].id.as_ref()], ""),
+        200,
+    )
+    .body;
+    assert_eq!(prior.revision, 7);
+    assert_eq!(prior.input, legacy.equipment[0]);
+
+    let task = success::<Item>(
+        service.call(
+            &["items", "create", "--idempotency-key", "group-task"],
+            &json(&item()),
+        ),
+        201,
+    )
+    .body;
+    legacy.equipment[0].item_ids.push(task.id.clone());
+    let mut other = legacy.equipment[0].clone();
+    other.id = "example-second-cleaner".to_owned().try_into().unwrap();
+    other.details.name = "Second cleaner".into();
+    other.details.serial = Some("example-02".into());
+    other.details.location = Some("Example upper room".into());
+    other.item_ids.clear();
+    legacy.equipment.push(other);
+    let directory = tempfile::tempdir().unwrap();
+    let catalog_file = directory.path().join("equipment.json");
+    let file = catalog_file.to_str().unwrap();
+    std::fs::write(&catalog_file, json(&legacy)).unwrap();
+    success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        200,
+    );
+
+    let digest = photo_digest(EQUIPMENT_PNG).unwrap();
+    let images = directory.path().join("equipment-images");
+    std::fs::create_dir(&images).unwrap();
+    std::fs::write(
+        images.join(format!("{}.png", digest.as_ref())),
+        EQUIPMENT_PNG,
+    )
+    .unwrap();
+    let first = &legacy.equipment[0].details;
+    let mut product: EquipmentProduct =
+        serde_json::from_str(r#"{"id":"example-model","name":"Example model"}"#).unwrap();
+    product.category.clone_from(&first.category);
+    product.manufacturer.clone_from(&first.manufacturer);
+    product.model.clone_from(&first.model);
+    product.specs.clone_from(&first.specs);
+    product.resources.clone_from(&first.resources);
+    product.photo_sha256 = Some(digest.clone());
+    product.reorder_url = Some("https://example.com/original-filter".into());
+    let mut catalog = legacy.clone();
+    catalog.products.push(product.clone());
+    for unit in &mut catalog.equipment {
+        unit.product_id = Some(product.id.clone());
+        unit.details.category = None;
+        unit.details.manufacturer = None;
+        unit.details.model = None;
+        unit.details.specs.clear();
+        unit.details.resources.clear();
+        unit.details.reorder_url = None;
+    }
+    catalog.equipment[1].overrides = Some(EquipmentOverrides {
+        resources: Some(Vec::new()),
+        ..Default::default()
+    });
+    std::fs::write(&catalog_file, json(&catalog)).unwrap();
+    let plan = success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file, "--dry-run"], ""),
+        200,
+    )
+    .body;
+    assert!(
+        plan.equipment
+            .iter()
+            .all(|x| x.action == EquipmentImportAction::Update)
+    );
+    assert_eq!(plan.missing_photos, vec![digest.clone()]);
+    success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        200,
+    );
+
+    let first = success::<Page<Equipment>>(
+        service.call(
+            &["equipment", "list", "--limit", "1", "--include-product"],
+            "",
+        ),
+        200,
+    )
+    .body;
+    let next = first.next_page.as_deref().unwrap();
+    let second = success::<Page<Equipment>>(
+        service.call(
+            &[
+                "equipment",
+                "list",
+                "--limit",
+                "1",
+                "--page-token",
+                next,
+                "--include-product",
+            ],
+            "",
+        ),
+        200,
+    )
+    .body;
+    assert!(second.next_page.is_none());
+    assert_eq!(first.items[0].product.as_ref(), Some(&product));
+    assert_eq!(second.items[0].product.as_ref(), Some(&product));
+    assert_eq!(first.items[0].input.details.resources, product.resources);
+    assert!(second.items[0].input.details.resources.is_empty());
+    assert_eq!(first.items[0].input.item_ids, vec![task.id.clone()]);
+    assert_eq!(
+        second.items[0].input.details.serial.as_deref(),
+        Some("example-02")
+    );
+    assert_eq!(second.items[0].input.photo_sha256.as_ref(), Some(&digest));
+    for path in [
+        "equipment-products/example-model/photo",
+        "equipment/example-second-cleaner/photo",
+    ] {
+        let response = reqwest::Client::new()
+            .get(format!("{}/v1/{path}", service.url))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(response.bytes().await.unwrap().as_ref(), EQUIPMENT_PNG);
+    }
+
+    // A partial catalog mutating the shared model must invalidate a previously
+    // reviewed plan, even if it includes a different unit of the model.
+    let mut pending = EquipmentImport {
+        catalog: catalog.clone(),
+        archive_missing: false,
+    };
+    pending.catalog.equipment.remove(1);
+    pending.catalog.products[0].name = "Reviewed earlier".into();
+    let client = reqwest::Client::new();
+    let preview = client
+        .post(format!("{}/v1/equipment-imports/preview", service.url))
+        .bearer_auth(TOKEN)
+        .json(&pending)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<EquipmentImportPlan>()
+        .await
+        .unwrap();
+    let mut changed = catalog.clone();
+    changed.equipment.remove(0);
+    changed.products[0].reorder_url = Some("https://example.com/revised-filter".into());
+    std::fs::write(&catalog_file, json(&changed)).unwrap();
+    success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        200,
+    );
+    let stale = client
+        .post(format!("{}/v1/equipment-imports", service.url))
+        .bearer_auth(TOKEN)
+        .header("Idempotency-Key", "stale-product-review")
+        .json(&EquipmentImportApply {
+            input: pending,
+            preview_token: preview.preview_token,
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+
+    let service = service.restart().await;
+    let active = success::<Equipment>(
+        service.call(&["equipment", "get", legacy.equipment[0].id.as_ref()], ""),
+        200,
+    )
+    .body;
+    assert!(active.product.is_none());
+    assert!(active.input.product_id.is_none());
+    assert_eq!(
+        active.input.details.reorder_url,
+        changed.products[0].reorder_url
+    );
+    assert_eq!(active.input.details.serial.as_deref(), Some("example-01"));
+    assert_eq!(active.input.item_ids, vec![task.id.clone()]);
+    let replayed = success::<EquipmentImportPlan>(
+        service.call(&["equipment", "sync", "--input", file], ""),
+        200,
+    )
+    .body;
+    assert!(replayed.missing_photos.is_empty());
+    assert_eq!(
+        replayed.equipment[0].action,
+        EquipmentImportAction::Unchanged
+    );
+    let same_task =
+        success::<Item>(service.call(&["items", "get", task.id.as_ref()], ""), 200).body;
+    assert_eq!(json(&same_task), json(&task));
+    service.finish().await;
 }
 
 fn item() -> CreateItem {

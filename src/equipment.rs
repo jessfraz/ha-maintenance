@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,16 @@ impl TryFrom<String> for EquipmentId {
 }
 
 impl AsRef<str> for EquipmentId {
+    fn as_ref(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct EquipmentProductId(ItemId);
+
+impl AsRef<str> for EquipmentProductId {
     fn as_ref(&self) -> &str {
         self.0.as_ref()
     }
@@ -122,9 +132,9 @@ impl EquipmentDetails {
         {
             text(value, 200)?;
         }
-        if self.specs.len() > 100 || self.resources.len() > 100 || self.home_assistant.len() > 100 {
+        if self.home_assistant.len() > 100 {
             return Err(Error::Invalid(
-                "equipment permits at most 100 specifications, resources, or Home Assistant links",
+                "equipment permits at most 100 Home Assistant links",
             ));
         }
         if self.home_assistant.iter().collect::<BTreeSet<_>>().len() != self.home_assistant.len() {
@@ -132,19 +142,70 @@ impl EquipmentDetails {
                 "equipment Home Assistant links must be unique",
             ));
         }
-        for spec in &self.specs {
-            text(&spec.label, 100)?;
-            text(&spec.value, 500)?;
-        }
-        for resource in &self.resources {
-            text(&resource.label, 100)?;
-            url(&resource.url)?;
-        }
-        if let Some(reorder_url) = &self.reorder_url {
-            url(reorder_url)?;
-        }
-        Ok(())
+        validate_resources(&self.specs, &self.resources, self.reorder_url.as_deref())
     }
+}
+
+fn validate_resources(
+    specs: &[Spec],
+    resources: &[EquipmentResource],
+    reorder_url: Option<&str>,
+) -> Result<(), Error> {
+    if specs.len() > 100 || resources.len() > 100 {
+        return Err(Error::Invalid(
+            "equipment permits at most 100 specifications or resources",
+        ));
+    }
+    for spec in specs {
+        text(&spec.label, 100)?;
+        text(&spec.value, 500)?;
+    }
+    for resource in resources {
+        text(&resource.label, 100)?;
+        url(&resource.url)?;
+    }
+    if let Some(reorder_url) = reorder_url {
+        url(reorder_url)?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EquipmentProduct {
+    pub id: EquipmentProductId,
+    pub name: String,
+    pub category: Option<String>,
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub specs: Vec<Spec>,
+    #[serde(default)]
+    pub resources: Vec<EquipmentResource>,
+    pub reorder_url: Option<String>,
+    pub photo_sha256: Option<PhotoDigest>,
+}
+
+impl EquipmentProduct {
+    fn validate(&self) -> Result<(), Error> {
+        text(&self.name, 200)?;
+        for field in [&self.category, &self.manufacturer, &self.model]
+            .into_iter()
+            .flatten()
+        {
+            text(field, 200)?;
+        }
+        validate_resources(&self.specs, &self.resources, self.reorder_url.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EquipmentOverrides {
+    pub specs: Option<Vec<Spec>>,
+    pub resources: Option<Vec<EquipmentResource>>,
+    pub reorder_url: Option<String>,
+    pub photo_sha256: Option<PhotoDigest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -156,6 +217,10 @@ pub struct EquipmentInput {
     #[serde(default)]
     pub item_ids: Vec<ItemId>,
     pub photo_sha256: Option<PhotoDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<EquipmentProductId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<EquipmentOverrides>,
 }
 
 impl EquipmentInput {
@@ -170,6 +235,12 @@ impl EquipmentInput {
         }
         Ok(())
     }
+
+    pub(crate) fn own_photo(&self) -> Option<&PhotoDigest> {
+        self.photo_sha256
+            .as_ref()
+            .or_else(|| self.overrides.as_ref()?.photo_sha256.as_ref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -179,12 +250,44 @@ pub struct Equipment {
     pub revision: i64,
     pub catalog_owned: bool,
     pub catalog_archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<EquipmentProduct>,
+}
+
+impl Equipment {
+    pub(crate) fn omit_product(&mut self) {
+        self.input.product_id = None;
+        self.product = None;
+    }
+
+    pub(crate) fn present(mut self) -> Self {
+        if let Some(product) = &self.product {
+            let unit = &mut self.input;
+            unit.details.category.clone_from(&product.category);
+            unit.details.manufacturer.clone_from(&product.manufacturer);
+            unit.details.model.clone_from(&product.model);
+            let overrides = unit.overrides.take().unwrap_or_default();
+            unit.details.specs = overrides.specs.unwrap_or_else(|| product.specs.clone());
+            unit.details.resources = overrides
+                .resources
+                .unwrap_or_else(|| product.resources.clone());
+            unit.details.reorder_url = overrides
+                .reorder_url
+                .or_else(|| product.reorder_url.clone());
+            unit.photo_sha256 = overrides
+                .photo_sha256
+                .or_else(|| product.photo_sha256.clone());
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EquipmentCatalog {
     pub equipment: Vec<EquipmentInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<EquipmentProduct>,
 }
 
 impl EquipmentCatalog {
@@ -192,14 +295,87 @@ impl EquipmentCatalog {
         if !(1..=250).contains(&self.equipment.len()) {
             return Err(Error::Invalid("equipment import requires 1 to 250 records"));
         }
+        if self.products.len() > self.equipment.len() {
+            return Err(Error::Invalid(
+                "equipment products must have at least one unit",
+            ));
+        }
+        let products: BTreeMap<_, _> = self
+            .products
+            .iter()
+            .map(|product| (&product.id, product))
+            .collect();
+        if products.len() != self.products.len() {
+            return Err(Error::Invalid(
+                "equipment catalog contains a repeated product ID",
+            ));
+        }
+        for product in &self.products {
+            product.validate()?;
+        }
+        let mut used_products = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for input in &mut self.equipment {
             input.validate()?;
             if !ids.insert(input.id.clone()) {
                 return Err(Error::Invalid("equipment import contains a repeated ID"));
             }
+            if let Some(id) = &input.product_id {
+                if !products.contains_key(id) {
+                    return Err(Error::Invalid(
+                        "an equipment unit refers to an undefined product",
+                    ));
+                }
+                let details = &input.details;
+                if details.category.is_some()
+                    || details.manufacturer.is_some()
+                    || details.model.is_some()
+                    || !details.specs.is_empty()
+                    || !details.resources.is_empty()
+                    || details.reorder_url.is_some()
+                    || input.photo_sha256.is_some()
+                {
+                    return Err(Error::Invalid(
+                        "put shared equipment fields on the product and unit-specific values in overrides",
+                    ));
+                }
+                if let Some(overrides) = &input.overrides {
+                    validate_resources(
+                        overrides.specs.as_deref().unwrap_or_default(),
+                        overrides.resources.as_deref().unwrap_or_default(),
+                        overrides.reorder_url.as_deref(),
+                    )?;
+                }
+                used_products.insert(id.clone());
+            } else if input.overrides.is_some() {
+                return Err(Error::Invalid("equipment overrides require a product ID"));
+            }
+        }
+        if used_products.len() != self.products.len() {
+            return Err(Error::Invalid(
+                "equipment products must have at least one unit",
+            ));
         }
         Ok(())
+    }
+
+    pub(crate) fn products_by_id(&self) -> BTreeMap<&EquipmentProductId, &EquipmentProduct> {
+        self.products
+            .iter()
+            .map(|product| (&product.id, product))
+            .collect()
+    }
+
+    pub fn photo_digests(&self) -> BTreeSet<&PhotoDigest> {
+        self.equipment
+            .iter()
+            .filter_map(EquipmentInput::own_photo)
+            .chain(
+                self.products
+                    .iter()
+                    .filter_map(|product| product.photo_sha256.as_ref()),
+            )
+            .collect()
     }
 }
 

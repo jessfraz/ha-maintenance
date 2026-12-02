@@ -5,8 +5,8 @@ use sqlx::{FromRow, SqliteConnection};
 use crate::{
     equipment::{
         Equipment, EquipmentId, EquipmentImport, EquipmentImportAction, EquipmentImportApply,
-        EquipmentImportEntry, EquipmentImportPlan, EquipmentInput, PhotoDigest, hex_bytes,
-        photo_digest,
+        EquipmentImportEntry, EquipmentImportPlan, EquipmentInput, EquipmentProduct,
+        EquipmentProductId, PhotoDigest, hex_bytes, photo_digest,
     },
     error::Error,
     models::{Actor, Item, ItemId, Page},
@@ -16,8 +16,9 @@ use crate::{
 macro_rules! equipment_select {
     () => {
         "SELECT e.id,e.details,e.revision,e.photo_sha256,e.catalog_owned,e.catalog_archived,
+          p.definition AS product,e.product_overrides,
           (SELECT json_group_array(t.item_id) FROM equipment_tasks t WHERE t.equipment_id=e.id) AS item_ids
-         FROM equipment e"
+         FROM equipment e LEFT JOIN equipment_products p ON p.id=e.product_id"
     };
 }
 
@@ -34,8 +35,16 @@ const TASK_EQUIPMENT: &str = concat!(
 );
 const EXISTING_TASK_IDS: &str = "SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?))";
 const EQUIPMENT_INSERT: &str =
-    "INSERT INTO equipment(id,details,revision,photo_sha256,catalog_owned) VALUES(?,?,1,?,?)";
-const EQUIPMENT_UPDATE: &str = "UPDATE equipment SET details=?,photo_sha256=?,catalog_archived=0,revision=revision+1 WHERE id=?";
+    "INSERT INTO equipment(id,details,revision,photo_sha256,catalog_owned,product_id,product_overrides)
+     VALUES(?,?,1,?,?,?,?)";
+const EQUIPMENT_UPDATE: &str =
+    "UPDATE equipment SET details=?,photo_sha256=?,product_id=?,product_overrides=?,
+     catalog_archived=0,revision=revision+1 WHERE id=?";
+const PRODUCT_UPSERT: &str =
+    "INSERT INTO equipment_products(id,definition,photo_sha256) VALUES(?,?,?)
+     ON CONFLICT(id) DO UPDATE SET definition=excluded.definition,photo_sha256=excluded.photo_sha256
+     WHERE equipment_products.definition <> excluded.definition";
+const PRODUCTS_FOR_IMPORT: &str = "SELECT definition FROM equipment_products WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id";
 const EQUIPMENT_CATALOG_OMITTED: &str =
     "SELECT id,revision FROM equipment WHERE catalog_owned=1 AND catalog_archived=0
      AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id";
@@ -48,7 +57,12 @@ const EQUIPMENT_TASKS: &str = concat!(
     item_select!(),
     " JOIN equipment_tasks t ON t.item_id=i.id WHERE t.equipment_id=? ORDER BY t.item_id"
 );
-const PHOTO_GET: &str = "SELECT p.sha256,p.bytes FROM equipment e JOIN equipment_photos p ON p.sha256=e.photo_sha256 WHERE e.id=?";
+const PHOTO_GET: &str =
+    "SELECT f.sha256,f.bytes FROM equipment e LEFT JOIN equipment_products p ON p.id=e.product_id
+     JOIN equipment_photos f ON f.sha256=coalesce(e.photo_sha256,p.photo_sha256) WHERE e.id=?";
+const PRODUCT_PHOTO_GET: &str =
+    "SELECT f.sha256,f.bytes FROM equipment_products p JOIN equipment_photos f ON f.sha256=p.photo_sha256
+     WHERE p.id=?";
 const PHOTO_PRESENT: &str = "SELECT EXISTS(SELECT 1 FROM equipment_photos WHERE sha256=?)";
 const PHOTO_LINK: &str = "UPDATE equipment SET photo_sha256=?,revision=revision+1 WHERE id=?";
 const PHOTO_INSERT: &str =
@@ -67,21 +81,38 @@ struct EquipmentRow {
     catalog_owned: bool,
     catalog_archived: bool,
     item_ids: String,
+    product: Option<String>,
+    product_overrides: Option<String>,
 }
 
 impl TryFrom<EquipmentRow> for Equipment {
     type Error = Error;
 
     fn try_from(row: EquipmentRow) -> Result<Self, Error> {
+        let product: Option<EquipmentProduct> = row
+            .product
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
+        let product_id = product.as_ref().map(|product| product.id.clone());
         let mut input = EquipmentInput {
             id: EquipmentId::try_from(row.id).map_err(|_| Error::Corrupt)?,
             details: serde_json::from_str(&row.details)?,
             item_ids: serde_json::from_str(&row.item_ids)?,
-            photo_sha256: row
-                .photo_sha256
-                .map(PhotoDigest::try_from)
-                .transpose()
-                .map_err(|_| Error::Corrupt)?,
+            photo_sha256: if product.is_some() {
+                None
+            } else {
+                row.photo_sha256
+                    .map(PhotoDigest::try_from)
+                    .transpose()
+                    .map_err(|_| Error::Corrupt)?
+            },
+            product_id,
+            overrides: row
+                .product_overrides
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
         };
         input.item_ids.sort_unstable();
         Ok(Self {
@@ -89,6 +120,7 @@ impl TryFrom<EquipmentRow> for Equipment {
             revision: row.revision,
             catalog_owned: row.catalog_owned,
             catalog_archived: row.catalog_archived,
+            product,
         })
     }
 }
@@ -153,6 +185,7 @@ impl Store {
         key: &str,
     ) -> Result<Equipment, Error> {
         input.validate()?;
+        ensure_standalone(&input)?;
         let fingerprint = fingerprint("create_equipment", &input)?;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(record) = replay(&mut transaction, actor, key, &fingerprint).await? {
@@ -177,6 +210,7 @@ impl Store {
         revision: i64,
     ) -> Result<Equipment, Error> {
         input.validate()?;
+        ensure_standalone(&input)?;
         if id != input.id {
             return Err(Error::Invalid("equipment ID cannot change"));
         }
@@ -206,6 +240,17 @@ impl Store {
 
     pub async fn equipment_photo(&self, id: &EquipmentId) -> Result<(String, Vec<u8>), Error> {
         sqlx::query_as(PHOTO_GET)
+            .bind(id.as_ref())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(Error::NotFound)
+    }
+
+    pub async fn equipment_product_photo(
+        &self,
+        id: &EquipmentProductId,
+    ) -> Result<(String, Vec<u8>), Error> {
+        sqlx::query_as(PRODUCT_PHOTO_GET)
             .bind(id.as_ref())
             .fetch_optional(&self.pool)
             .await?
@@ -290,6 +335,14 @@ impl Store {
                 "catalog photos must be uploaded before applying",
             ));
         }
+        for product in &input.catalog.products {
+            sqlx::query(PRODUCT_UPSERT)
+                .bind(product.id.as_ref())
+                .bind(serde_json::to_string(product)?)
+                .bind(product.photo_sha256.as_ref().map(AsRef::as_ref))
+                .execute(&mut *transaction)
+                .await?;
+        }
         for (entry, item) in report.equipment.iter().zip(&input.catalog.equipment) {
             match entry.action {
                 EquipmentImportAction::Create => insert(&mut transaction, item, true).await?,
@@ -325,12 +378,21 @@ pub(super) async fn revise_equipment_before_task_delete(
 }
 
 fn page(rows: Vec<EquipmentRow>, limit: u32) -> Result<Page<Equipment>, Error> {
-    let more = rows.len() > limit as usize;
-    let items: Vec<Equipment> = rows
-        .into_iter()
-        .take(limit as usize)
-        .map(Equipment::try_from)
-        .collect::<Result<_, _>>()?;
+    // A small source catalog can project many copies of the same shared
+    // specifications. Leave room for the HA bridge's 1 MiB response cap.
+    const PAGE_BYTES: usize = 900 * 1024;
+    let mut more = rows.len() > limit as usize;
+    let mut bytes = 0;
+    let mut items = Vec::new();
+    for row in rows.into_iter().take(limit as usize) {
+        let item = Equipment::try_from(row)?.present();
+        bytes += serde_json::to_vec(&item)?.len() + 1;
+        if !items.is_empty() && bytes > PAGE_BYTES {
+            more = true;
+            break;
+        }
+        items.push(item);
+    }
     let next_page = items
         .last()
         .filter(|_| more)
@@ -363,6 +425,15 @@ fn ensure_app_owned(record: &Equipment) -> Result<(), Error> {
     }
 }
 
+fn ensure_standalone(input: &EquipmentInput) -> Result<(), Error> {
+    if input.product_id.is_some() || input.overrides.is_some() {
+        return Err(Error::Invalid(
+            "equipment products are managed through the catalog",
+        ));
+    }
+    Ok(())
+}
+
 async fn insert(
     connection: &mut SqliteConnection,
     input: &EquipmentInput,
@@ -371,8 +442,16 @@ async fn insert(
     sqlx::query(EQUIPMENT_INSERT)
         .bind(input.id.as_ref())
         .bind(serde_json::to_string(&input.details)?)
-        .bind(input.photo_sha256.as_ref().map(AsRef::as_ref))
+        .bind(input.own_photo().map(AsRef::as_ref))
         .bind(catalog_owned)
+        .bind(input.product_id.as_ref().map(AsRef::as_ref))
+        .bind(
+            input
+                .overrides
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
         .execute(&mut *connection)
         .await?;
     insert_links(connection, input).await
@@ -385,7 +464,15 @@ async fn update(
 ) -> Result<(), Error> {
     sqlx::query(EQUIPMENT_UPDATE)
         .bind(serde_json::to_string(&input.details)?)
-        .bind(input.photo_sha256.as_ref().map(AsRef::as_ref))
+        .bind(input.own_photo().map(AsRef::as_ref))
+        .bind(input.product_id.as_ref().map(AsRef::as_ref))
+        .bind(
+            input
+                .overrides
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        )
         .bind(input.id.as_ref())
         .execute(&mut *connection)
         .await?;
@@ -492,6 +579,7 @@ async fn import_plan(
         .flat_map(|item| &item.item_ids)
         .collect();
     let found = task_ids(connection, &tasks).await?;
+    let products = input.catalog.products_by_id();
     let mut equipment: Vec<_> = input
         .catalog
         .equipment
@@ -504,10 +592,18 @@ async fn import_plan(
                 .cloned()
                 .collect();
             let saved = existing.get(&item.id);
+            let product = item
+                .product_id
+                .as_ref()
+                .and_then(|id| products.get(id))
+                .copied();
             let action = match (saved, missing_tasks.is_empty()) {
                 (None, true) => EquipmentImportAction::Create,
                 (Some(saved), true)
-                    if saved.catalog_owned && !saved.catalog_archived && &saved.input == item =>
+                    if saved.catalog_owned
+                        && !saved.catalog_archived
+                        && &saved.input == item
+                        && saved.product.as_ref() == product =>
                 {
                     EquipmentImportAction::Unchanged
                 }
@@ -538,15 +634,10 @@ async fn import_plan(
             });
         }
     }
-    let photo_ids: BTreeSet<_> = input
-        .catalog
-        .equipment
-        .iter()
-        .filter_map(|item| item.photo_sha256.as_ref())
-        .collect();
+    let photo_ids = input.catalog.photo_digests();
     let found_photos: Vec<String> = sqlx::query_scalar(PHOTO_FOUND)
         .bind(serde_json::to_string(&photo_ids)?)
-        .fetch_all(connection)
+        .fetch_all(&mut *connection)
         .await?;
     let found_photos: BTreeSet<_> = found_photos.into_iter().collect();
     let missing_photos = photo_ids
@@ -555,7 +646,19 @@ async fn import_plan(
         .cloned()
         .collect();
     // Blob staging does not change the reviewed equipment plan.
-    let preview_token = hex_bytes(&fingerprint("preview_equipment", &(input, &equipment))?);
+    let preview = if products.is_empty() {
+        fingerprint("preview_equipment", &(input, &equipment))?
+    } else {
+        let stored_products: Vec<String> = sqlx::query_scalar(PRODUCTS_FOR_IMPORT)
+            .bind(serde_json::to_string(&products.keys().collect::<Vec<_>>())?)
+            .fetch_all(connection)
+            .await?;
+        fingerprint(
+            "preview_equipment_products",
+            &(input, &equipment, stored_products),
+        )?
+    };
+    let preview_token = hex_bytes(&preview);
     Ok(EquipmentImportPlan {
         applicable: equipment
             .iter()

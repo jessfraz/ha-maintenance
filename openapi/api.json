@@ -351,10 +351,34 @@
           "name": {
             "type": "string"
           },
+          "overrides": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EquipmentOverrides"
+              }
+            ],
+            "nullable": true
+          },
           "photo_sha256": {
             "allOf": [
               {
                 "$ref": "#/components/schemas/PhotoDigest"
+              }
+            ],
+            "nullable": true
+          },
+          "product": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EquipmentProduct"
+              }
+            ],
+            "nullable": true
+          },
+          "product_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ItemId"
               }
             ],
             "nullable": true
@@ -409,6 +433,12 @@
           "equipment": {
             "items": {
               "$ref": "#/components/schemas/EquipmentInput"
+            },
+            "type": "array"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/EquipmentProduct"
             },
             "type": "array"
           }
@@ -558,10 +588,26 @@
           "name": {
             "type": "string"
           },
+          "overrides": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EquipmentOverrides"
+              }
+            ],
+            "nullable": true
+          },
           "photo_sha256": {
             "allOf": [
               {
                 "$ref": "#/components/schemas/PhotoDigest"
+              }
+            ],
+            "nullable": true
+          },
+          "product_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ItemId"
               }
             ],
             "nullable": true
@@ -595,6 +641,92 @@
               }
             ],
             "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "EquipmentOverrides": {
+        "additionalProperties": false,
+        "properties": {
+          "photo_sha256": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PhotoDigest"
+              }
+            ],
+            "nullable": true
+          },
+          "reorder_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/EquipmentResource"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "specs": {
+            "items": {
+              "$ref": "#/components/schemas/Spec"
+            },
+            "nullable": true,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "EquipmentProduct": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "manufacturer": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "photo_sha256": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PhotoDigest"
+              }
+            ],
+            "nullable": true
+          },
+          "reorder_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EquipmentResource"
+            },
+            "type": "array"
+          },
+          "specs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Spec"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1923,7 +2055,7 @@
   "info": {
     "description": "Local one-off, standing and recurring maintenance tasks, owner-managed standing instructions, source-preserving migrations, completion history and durable reorder requests. Recurring tasks require a due date; instructions cannot be completed. Bearer authentication. Creates, completions, reorders and checklist changes require Idempotency-Key; item mutations require the quoted If-Match revision.",
     "title": "Maintenance API",
-    "version": "0.11.0"
+    "version": "0.12.0"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -2131,6 +2263,14 @@
       "get": {
         "operationId": "equipment_list",
         "parameters": [
+          {
+            "in": "query",
+            "name": "include_product",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
           {
             "in": "query",
             "name": "limit",
@@ -2361,6 +2501,34 @@
         ]
       }
     },
+    "/v1/equipment-products/{id}/photo": {
+      "get": {
+        "operationId": "equipment_product_photo_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ItemId"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "equipment"
+        ]
+      }
+    },
     "/v1/equipment/{id}": {
       "get": {
         "operationId": "equipment_get",
@@ -2371,6 +2539,14 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_product",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
             }
           }
         ],
@@ -3371,6 +3547,14 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/ItemId"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_product",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
             }
           },
           {

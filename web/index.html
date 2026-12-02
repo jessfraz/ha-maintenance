@@ -141,9 +141,10 @@
     </dialog>
     <dialog id="equipment-detail" aria-labelledby="equipment-detail-title">
       <div class="dialog-heading">
-        <div><p id="equipment-place"></p><h2 id="equipment-detail-title"></h2></div>
+        <div><p id="equipment-place"></p><h2 id="equipment-detail-title" tabindex="-1"></h2></div>
         <button id="close-equipment-detail" type="button" class="quiet close" aria-label="Close equipment details">×</button>
       </div>
+      <button id="equipment-back" type="button" class="quiet" hidden></button>
       <div id="equipment-detail-content"></div>
       <p id="equipment-detail-error" role="alert"></p>
       <section id="equipment-tasks" class="equipment-section" aria-labelledby="equipment-tasks-title">

@@ -17,7 +17,7 @@ use crate::{
     },
     equipment::{
         Equipment, EquipmentId, EquipmentImport, EquipmentImportApply, EquipmentImportPlan,
-        EquipmentInput, PhotoDigest,
+        EquipmentInput, EquipmentProductId, PhotoDigest,
     },
     models::{Item, Page},
 };
@@ -26,17 +26,33 @@ type EquipmentResponse = HttpResponseHeaders<HttpResponseOk<Equipment>, ItemHead
 type EquipmentPage = HttpResponseHeaders<HttpResponseOk<Page<Equipment>>, PrivateHeaders>;
 type ImportResponse = HttpResponseHeaders<HttpResponseOk<EquipmentImportPlan>, PrivateHeaders>;
 
-fn equipment_response(record: Equipment) -> EquipmentResponse {
+fn equipment_response(record: Equipment, include_product: bool) -> EquipmentResponse {
     let headers = ItemHeaders {
         etag: format!("\"{}\"", record.revision),
         cache_control: "no-store".into(),
     };
+    let mut record = record.present();
+    if !include_product {
+        record.omit_product();
+    }
     HttpResponseHeaders::new(HttpResponseOk(record), headers)
+}
+
+fn equipment_page_response(mut page: Page<Equipment>, include_product: bool) -> EquipmentPage {
+    if !include_product {
+        page.items.iter_mut().for_each(Equipment::omit_product);
+    }
+    private(page)
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct EquipmentPath {
     id: EquipmentId,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct EquipmentProductPath {
+    id: EquipmentProductId,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -49,6 +65,12 @@ struct CatalogPhotoPath {
 struct EquipmentQuery {
     limit: Option<u32>,
     page_token: Option<EquipmentId>,
+    include_product: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct EquipmentDetailQuery {
+    include_product: Option<bool>,
 }
 
 #[endpoint {method=GET,path="/v1/equipment",tags=["equipment"]}]
@@ -58,12 +80,13 @@ async fn equipment_list(
 ) -> Result<EquipmentPage, HttpError> {
     administrator(&request).await?;
     let query = query.into_inner();
-    Ok(private(
+    Ok(equipment_page_response(
         request
             .context()
             .store
             .equipment_page(query.page_token, page_limit(query.limit)?)
             .await?,
+        query.include_product.unwrap_or_default(),
     ))
 }
 
@@ -78,13 +101,14 @@ async fn equipment_create(
         .store
         .create_equipment(body.into_inner(), &principal.actor, idempotency(&request)?)
         .await?;
-    Ok(equipment_response(record))
+    Ok(equipment_response(record, false))
 }
 
 #[endpoint {method=GET,path="/v1/equipment/{id}",tags=["equipment"]}]
 async fn equipment_get(
     request: RequestContext<Arc<Context>>,
     path: Path<EquipmentPath>,
+    query: Query<EquipmentDetailQuery>,
 ) -> Result<EquipmentResponse, HttpError> {
     administrator(&request).await?;
     let record = request
@@ -92,7 +116,10 @@ async fn equipment_get(
         .store
         .equipment(&path.into_inner().id)
         .await?;
-    Ok(equipment_response(record))
+    Ok(equipment_response(
+        record,
+        query.into_inner().include_product.unwrap_or_default(),
+    ))
 }
 
 #[endpoint {method=PUT,path="/v1/equipment/{id}",tags=["equipment"]}]
@@ -107,7 +134,7 @@ async fn equipment_put(
         .store
         .update_equipment(path.into_inner().id, body.into_inner(), revision(&request)?)
         .await?;
-    Ok(equipment_response(record))
+    Ok(equipment_response(record, false))
 }
 
 #[endpoint {method=GET,path="/v1/equipment/{id}/tasks",tags=["equipment"]}]
@@ -133,7 +160,7 @@ async fn task_equipment(
 ) -> Result<EquipmentPage, HttpError> {
     administrator(&request).await?;
     let query = query.into_inner();
-    Ok(private(
+    Ok(equipment_page_response(
         request
             .context()
             .store
@@ -143,6 +170,7 @@ async fn task_equipment(
                 page_limit(query.limit)?,
             )
             .await?,
+        query.include_product.unwrap_or_default(),
     ))
 }
 
@@ -157,6 +185,24 @@ async fn equipment_photo_get(
         .store
         .equipment_photo(&path.into_inner().id)
         .await?;
+    photo_response(&sha, photo)
+}
+
+#[endpoint {method=GET,path="/v1/equipment-products/{id}/photo",tags=["equipment"]}]
+async fn equipment_product_photo_get(
+    request: RequestContext<Arc<Context>>,
+    path: Path<EquipmentProductPath>,
+) -> Result<Response<Body>, HttpError> {
+    administrator(&request).await?;
+    let (sha, photo) = request
+        .context()
+        .store
+        .equipment_product_photo(&path.into_inner().id)
+        .await?;
+    photo_response(&sha, photo)
+}
+
+fn photo_response(sha: &str, photo: Vec<u8>) -> Result<Response<Body>, HttpError> {
     Response::builder()
         .header("content-type", "image/png")
         .header("etag", format!("\"{sha}\""))
@@ -189,7 +235,7 @@ async fn equipment_photo_put(
             Some(body.as_bytes()),
         )
         .await?;
-    Ok(equipment_response(record))
+    Ok(equipment_response(record, false))
 }
 
 #[endpoint {method=DELETE,path="/v1/equipment/{id}/photo",tags=["equipment"]}]
@@ -203,7 +249,7 @@ async fn equipment_photo_delete(
         .store
         .set_equipment_photo(path.into_inner().id, revision(&request)?, None)
         .await?;
-    Ok(equipment_response(record))
+    Ok(equipment_response(record, false))
 }
 
 #[endpoint {method=PUT,path="/v1/equipment-photos/{sha256}",tags=["equipment"],request_body_max_bytes=5*1024*1024}]
@@ -269,7 +315,7 @@ async fn equipment_script(
 }
 
 pub(super) fn register(api: &mut ApiDescription<Arc<Context>>) -> Result<()> {
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 13] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 14] = [
         equipment_list.into(),
         equipment_create.into(),
         equipment_get.into(),
@@ -277,6 +323,7 @@ pub(super) fn register(api: &mut ApiDescription<Arc<Context>>) -> Result<()> {
         equipment_tasks.into(),
         task_equipment.into(),
         equipment_photo_get.into(),
+        equipment_product_photo_get.into(),
         equipment_photo_put.into(),
         equipment_photo_delete.into(),
         equipment_photo_stage.into(),
