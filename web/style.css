@@ -953,7 +953,7 @@ button.equipment-card {
 #equipment-place {
   color: var(--muted);
   font-size: 13px;
-  margin: 0 0 3px;
+  margin: 3px 0 0;
 }
 #equipment-place:empty {
   display: none;

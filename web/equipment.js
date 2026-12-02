@@ -236,6 +236,11 @@ export function setupEquipment({
       item.catalog_archived ? "Archived" : null);
   }
 
+  function productLocations(units) {
+    const places = [...new Set(units.map((unit) => equipmentLocation(unit).name).filter(Boolean))].sort();
+    return places.length > 2 ? countLabel(places.length, "location") : places.join(" · ");
+  }
+
   function photoFrame(item, path, loader, alt, eager = false) {
     const frame = node("div", undefined, "equipment-photo-frame");
     if (!alt) frame.setAttribute("aria-hidden", "true");
@@ -382,7 +387,8 @@ export function setupEquipment({
     }
     displayedProducts = products;
     cards.push(...products.values());
-    cards.sort((a, b) => a.item.name.localeCompare(b.item.name));
+    cards.sort((a, b) => a.item.name.localeCompare(b.item.name)
+      || (a.item.model || "").localeCompare(b.item.model || "") || a.item.id.localeCompare(b.item.id));
     gridPhotos.reset();
     byId("equipment-grid").replaceChildren(...cards.map(({ item, units, components }) => {
       const trigger = button("", () => void navigate(selection(units ? "product" : "unit", item.id), {
@@ -393,7 +399,7 @@ export function setupEquipment({
       const retiredCount = units?.filter((unit) => !unit.catalog_archived && unit.status === "retired").length;
       const archivedCount = units?.filter((unit) => unit.catalog_archived).length;
       const meta = units
-        ? metadata(item.name, item.manufacturer, item.model, countLabel(units.length, "unit"), match,
+        ? metadata(item.name, productLocations(units), item.manufacturer, item.model, countLabel(units.length, "unit"), match,
           retiredCount ? `${retiredCount} retired` : null, archivedCount ? `${archivedCount} archived` : null)
         : [unitMetadata(item), match].filter(Boolean).join(" · ");
       trigger.append(
@@ -477,7 +483,7 @@ export function setupEquipment({
     detailOpener = opener;
     byId("equipment-detail-error").textContent = "";
     byId("equipment-detail-title").textContent = product.name;
-    byId("equipment-place").textContent = metadata(product.name, product.manufacturer, product.model,
+    byId("equipment-place").textContent = metadata(product.name, productLocations(units), product.manufacturer, product.model,
       countLabel(units.length, "unit"));
     byId("equipment-place").removeAttribute("title");
     byId("equipment-back").hidden = true;
@@ -528,10 +534,13 @@ export function setupEquipment({
   function relatedEquipment(title, units, includeModel = true) {
     const group = section(title);
     const list = node("ul", undefined, "equipment-related-list");
-    for (const unit of [...units].sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const unit of [...units].sort((a, b) => a.name.localeCompare(b.name)
+      || (equipmentLocation(a).name || "").localeCompare(equipmentLocation(b).name || "") || a.id.localeCompare(b.id))) {
       const row = node("li", undefined, "equipment-related-unit");
-      row.append(button(unit.name, () => void navigate(selection("unit", unit.id))));
+      const link = button(unit.name, () => void navigate(selection("unit", unit.id)));
+      row.append(link);
       const meta = unitMetadata(unit, includeModel);
+      if (meta) link.setAttribute("aria-label", metadata("", unit.name, meta));
       if (meta) row.append(node("small", meta));
       if (equipmentLocation(unit).differs) row.append(node("span", locationIssueText, "equipment-location-issue"));
       list.append(row);
@@ -595,9 +604,7 @@ export function setupEquipment({
     try {
       const linked = await allPages(`v1/items/${encodeURIComponent(id)}/equipment`);
       if (current !== taskGeneration || !linked.length) return;
-      target.append(node("h3", "Equipment"));
-      for (const item of linked) target.append(button(item.name,
-        () => void navigate(selection("unit", item.id))));
+      target.append(relatedEquipment("Equipment", linked));
       target.hidden = false;
     } catch {
       if (current !== taskGeneration) return;
