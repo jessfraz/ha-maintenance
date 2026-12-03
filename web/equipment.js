@@ -290,7 +290,6 @@ export function setupEquipment({
   function showView(view) {
     byId("dashboard").hidden = view !== "tasks";
     byId("add").hidden = view !== "tasks" || !canBrowse;
-    byId("refresh").hidden = view !== "tasks";
     byId("add-equipment").hidden = view !== "equipment" || !canBrowse;
     byId("equipment-view").hidden = view !== "equipment";
     nav.setActive(view);
