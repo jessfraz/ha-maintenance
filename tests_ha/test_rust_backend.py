@@ -213,7 +213,7 @@ async def test_equipment_grid_groups_units_across_pages(
             )
             await page.get_by_role("button", name="Connect", exact=True).click()
             await page.get_by_role("link", name="Equipment", exact=True).click()
-            card = page.get_by_role("button", name="Example shared model")
+            card = page.get_by_role("link", name="Example shared model")
             await expect(card).to_have_count(1)
             await expect(card).to_contain_text("Ground floor")
             await expect(card).to_contain_text("Upper floor")
@@ -222,19 +222,17 @@ async def test_equipment_grid_groups_units_across_pages(
                 "EX-UPPER-219"
             )
             await expect(card).to_be_visible()
-            await expect(page.get_by_role("button", name="Spare 50")).to_have_count(0)
+            await expect(page.get_by_role("link", name="Spare 50")).to_have_count(0)
             await card.click()
             product = page.get_by_role(
                 "dialog", name="Example shared model", exact=True
             )
-            await expect(
-                product.get_by_role("button", name="First unit")
-            ).to_be_visible()
+            await expect(product.get_by_role("link", name="First unit")).to_be_visible()
             await expect(product.get_by_text("Upper floor", exact=True)).to_be_visible()
             await expect(
                 product.get_by_role("link", name="Replacement insert")
             ).to_have_attribute("href", "https://example.com/parts/insert")
-            await product.get_by_role("button", name="Second unit").click()
+            await product.get_by_role("link", name="Second unit").click()
             unit = page.get_by_role("dialog", name="Second unit", exact=True)
             await expect(unit.get_by_text("EX-UPPER-219", exact=True)).to_be_visible()
             assert page.url.endswith("#equipment/unit/example-upper-unit")

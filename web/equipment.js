@@ -1,4 +1,4 @@
-import { createImageLoader, dismissOnBackdrop, mountNavigation } from "./app-kit.js";
+import { createImageLoader, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js";
 
 const byId = (id) => document.getElementById(id);
 const equipmentPath = (id) => `v1/equipment/${encodeURIComponent(id)}`;
@@ -170,6 +170,7 @@ export function setupEquipment({
   const gridPhotos = createImageLoader();
   const detailPhotos = createImageLoader();
   const detail = byId("equipment-detail");
+  const equipmentRoutes = new WeakMap();
   const editor = byId("equipment-editor");
   const editForm = byId("equipment-edit-form");
   const photoInput = byId("equipment-photo");
@@ -304,6 +305,7 @@ export function setupEquipment({
     const current = ++generation;
     catalogReady = false;
     byId("equipment-status").textContent = "Loading equipment…";
+    byId("equipment-empty").hidden = true;
     byId("equipment-error").textContent = "";
     byId("equipment-grid").setAttribute("aria-busy", "true");
     byId("retry-equipment").hidden = true;
@@ -349,6 +351,19 @@ export function setupEquipment({
     }
   }
 
+  function equipmentLink(label, route, className) {
+    const link = node("a", label, className);
+    link.href = routeUrl(route).href;
+    link.dataset.equipmentLink = equipmentHash(route.kind, route.id);
+    equipmentRoutes.set(link, route);
+    link.addEventListener("click", (event) => {
+      if (!isPlainNavigationClick(event)) return;
+      event.preventDefault();
+      void navigate(route, { opener: link.closest("#equipment-grid") ? link : undefined });
+    });
+    return link;
+  }
+
   function renderCatalog() {
     const query = textKey(byId("equipment-search").value);
     const filters = catalogFilters.map((field) => [field, byId(`equipment-${field}-filter`).value]);
@@ -391,10 +406,7 @@ export function setupEquipment({
       || (a.item.model || "").localeCompare(b.item.model || "") || a.item.id.localeCompare(b.item.id));
     gridPhotos.reset();
     byId("equipment-grid").replaceChildren(...cards.map(({ item, units, components }) => {
-      const trigger = button("", () => void navigate(selection(units ? "product" : "unit", item.id), {
-        opener: trigger,
-      }), "equipment-card quiet");
-      trigger.dataset.equipmentLink = equipmentHash(units ? "product" : "unit", item.id);
+      const trigger = equipmentLink("", selection(units ? "product" : "unit", item.id), "equipment-card");
       const match = components && (query || filtering) ? countLabel(components, "matching component") : null;
       const retiredCount = units?.filter((unit) => !unit.catalog_archived && unit.status === "retired").length;
       const archivedCount = units?.filter((unit) => unit.catalog_archived).length;
@@ -417,9 +429,18 @@ export function setupEquipment({
     const counts = [countLabel(cards.length, "item")];
     if (components || products.size) counts.push(countLabel(units, "unit"));
     if (components) counts.push(countLabel(components, "component"));
-    byId("equipment-status").textContent = cards.length
-      ? counts.join(" · ")
-      : records.length ? "No equipment matches these filters." : "No equipment added yet.";
+    byId("equipment-status").textContent = cards.length ? counts.join(" · ") : "";
+    const empty = byId("equipment-empty");
+    empty.hidden = cards.length > 0;
+    if (!empty.hidden) {
+      const filtered = Boolean(query) || filtering || byId("equipment-retired").checked || byId("equipment-archived").checked;
+      byId("equipment-empty-heading").textContent = !records.length ? "No equipment added yet"
+        : filtered ? "No equipment matches these filters." : "No current equipment";
+      const help = byId("equipment-empty-help");
+      help.hidden = !records.length || filtered;
+      help.textContent = help.hidden ? "" : "Show retired or archived equipment to browse earlier records.";
+      byId("clear-equipment-filters").hidden = !records.length || !filtered;
+    }
   }
 
   function unitVisible(item) {
@@ -454,7 +475,7 @@ export function setupEquipment({
   function openDetail() {
     const title = byId("equipment-detail-title");
     if (!detail.open) detail.showModal();
-    detail.scrollTop = 0;
+    byId("equipment-detail-body").scrollTop = 0;
     title.focus();
   }
 
@@ -537,7 +558,7 @@ export function setupEquipment({
     for (const unit of [...units].sort((a, b) => a.name.localeCompare(b.name)
       || (equipmentLocation(a).name || "").localeCompare(equipmentLocation(b).name || "") || a.id.localeCompare(b.id))) {
       const row = node("li", undefined, "equipment-related-unit");
-      const link = button(unit.name, () => void navigate(selection("unit", unit.id)));
+      const link = equipmentLink(unit.name, selection("unit", unit.id), "equipment-unit-link");
       row.append(link);
       const meta = unitMetadata(unit, includeModel);
       if (meta) link.setAttribute("aria-label", metadata("", unit.name, meta));
@@ -852,7 +873,15 @@ export function setupEquipment({
     photoInput.disabled = removePhoto.checked;
     if (removePhoto.checked) photoInput.value = "";
   });
-  byId("equipment-search").addEventListener("input", renderCatalog);
+  const search = byId("equipment-search");
+  search.addEventListener("input", renderCatalog);
+  byId("clear-equipment-filters").addEventListener("click", () => {
+    search.value = "";
+    for (const field of catalogFilters) byId(`equipment-${field}-filter`).value = "";
+    for (const id of ["equipment-retired", "equipment-archived"]) byId(id).checked = false;
+    renderCatalog();
+    search.focus();
+  });
   for (const field of catalogFilters)
     byId(`equipment-${field}-filter`).addEventListener("change", renderCatalog);
   for (const id of ["equipment-retired", "equipment-archived"])
@@ -902,6 +931,9 @@ export function setupEquipment({
       const [tasks, equipment] = views.querySelectorAll("a");
       tasks.href = routeUrl({ view: "tasks" }).href;
       equipment.href = routeUrl({ view: "equipment" }).href;
+      for (const link of document.querySelectorAll("a[data-equipment-link]")) {
+        link.href = routeUrl(equipmentRoutes.get(link)).href;
+      }
     },
   };
 }
