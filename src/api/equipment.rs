@@ -309,7 +309,7 @@ async fn equipment_script(
 ) -> Result<Response<Body>, HttpError> {
     ingress_access(&request)?;
     static_response(
-        include_str!("../../web/equipment.js").into(),
+        ha_app_ui::version_asset_links(include_str!("../../web/equipment.js")),
         "text/javascript; charset=utf-8",
     )
 }

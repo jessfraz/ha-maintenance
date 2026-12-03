@@ -1,7 +1,7 @@
 "use strict";
 
 import { shell } from "./shell.js";
-import { createAppNavigation, dismissOnBackdrop, setNotice } from "./app-kit.js";
+import { createAppNavigation, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 import { setupEquipment } from "./equipment.js";
 
 const byId = (id) => document.getElementById(id);

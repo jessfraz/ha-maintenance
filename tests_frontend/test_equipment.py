@@ -30,6 +30,7 @@ async def import_equipment(
     equipment: list[dict[str, object]],
     *,
     archive: bool,
+    product_photo: str | None = None,
 ) -> None:
     url = f"{backend.origin}/v1/equipment-imports"
     auth = {"Authorization": f"Bearer {backend.owner_token}"}
@@ -43,6 +44,7 @@ async def import_equipment(
                     "manufacturer": "Honeywell",
                     "model": "CM-5",
                     "category": "Control systems",
+                    "photo_sha256": product_photo,
                 }
             ],
         },
@@ -96,7 +98,9 @@ async def publish_areas(
         assert response.status == 204, await response.text()
 
 
-async def populate_equipment(hass: HomeAssistant, backend: RustBackend) -> None:
+async def populate_equipment(
+    hass: HomeAssistant, backend: RustBackend, *, product_photo: str | None = None
+) -> None:
     session = async_get_clientsession(hass)
     auth = {"Authorization": f"Bearer {backend.owner_token}"}
     async with session.post(
@@ -183,8 +187,11 @@ async def populate_equipment(hass: HomeAssistant, backend: RustBackend) -> None:
         backend,
         [*equipment, {"id": "example-archived", "name": "Archived scanner"}],
         archive=False,
+        product_photo=product_photo,
     )
-    await import_equipment(session, backend, equipment, archive=True)
+    await import_equipment(
+        session, backend, equipment, archive=True, product_photo=product_photo
+    )
 
 
 async def connect(page: Page, backend: RustBackend) -> None:

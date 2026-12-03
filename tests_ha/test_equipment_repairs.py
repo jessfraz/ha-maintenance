@@ -200,3 +200,46 @@ async def test_late_equipment_link_observation_cannot_recreate_repair_after_unlo
         backend.response_release.set()
         await work
     assert not equipment_issues(hass)
+
+
+async def test_unifi_access_controller_repair_clears_and_hardware_stays_eligible(
+    hass: HomeAssistant,
+    entry: MaintenanceConfigEntry,
+    backend: Backend,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    hardware, device_entity = device_fixture(
+        hass, "unifi_access", "binary_sensor", "Example access hardware", "on"
+    )
+    assert device_entity.config_entry_id is not None
+    source = hass.config_entries.async_get_entry(device_entity.config_entry_id)
+    assert source is not None
+    controller = dr.async_get(hass).async_get_or_create(
+        config_entry_id=source.entry_id,
+        identifiers={("unifi_access", source.entry_id)},
+        name="Renamed access controller",
+    )
+    control = er.async_get(hass).async_get_or_create(
+        "switch",
+        "unifi_access",
+        "site_control",
+        config_entry=source,
+        device_id=controller.id,
+    )
+    hass.states.async_set(control.entity_id, "off")
+    # A previous release may already have raised this issue.
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"{entry.entry_id}_equipment_{controller.id}",
+        config_entry_id=entry.entry_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="equipment_unlinked",
+        translation_placeholders={"device": "Renamed access controller"},
+    )
+    equipment_links(backend, await instance_id.async_get(hass), [])
+    await entry.runtime_data.async_refresh()
+    freezer.tick(timedelta(seconds=61))
+    await entry.runtime_data.async_refresh()
+    assert equipment_issues(hass).keys() == {hardware}
