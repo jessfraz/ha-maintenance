@@ -1,105 +1,23 @@
 """Reconcile the catalog cards and their photos through the shipped application."""
 
-import asyncio
 import hashlib
-import os
 import struct
 import zlib
-from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
 
-import pytest
 from aiohttp import ClientSession
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from playwright.async_api import (
-    Browser,
     ElementHandle,
     Locator,
     Page,
     Request,
-    async_playwright,
     expect,
 )
 
 from tests_frontend.test_equipment import connect, populate_equipment, publish_areas
 from tests_ha.test_rust_backend import RustBackend
 from tests_ha.test_rust_backend import rust_backend as rust_backend
-
-
-@pytest.fixture
-async def catalog_page(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Page]:
-    """Use the installed browser in a background target when running on the desktop."""
-    endpoint = os.environ.get("MAINTENANCE_TEST_CHROME_CDP")
-    if endpoint:
-        monkeypatch.setenv("PW_CHROMIUM_ATTACH_TO_OTHER", "1")
-    async with async_playwright() as playwright:
-        browser = await (
-            playwright.chromium.connect_over_cdp(endpoint, no_defaults=True)
-            if endpoint
-            else playwright.chromium.launch()
-        )
-        try:
-            if endpoint:
-                async with background_page(browser) as page:
-                    yield page
-            else:
-                yield await browser.new_page(viewport={"width": 1150, "height": 920})
-        finally:
-            await browser.close()
-
-
-@asynccontextmanager
-async def background_page(browser: Browser) -> AsyncGenerator[Page]:
-    control = await browser.new_browser_cdp_session()
-    target_id = None
-    try:
-        for _ in range(3):
-            before = set(
-                (await control.send("Target.getBrowserContexts"))["browserContextIds"]
-            )
-            context = await browser.new_context(viewport={"width": 1150, "height": 920})
-            try:
-                after = set(
-                    (await control.send("Target.getBrowserContexts"))[
-                        "browserContextIds"
-                    ]
-                )
-                created = after - before
-                if len(created) == 1:
-                    async with context.expect_page() as opened:
-                        target = await control.send(
-                            "Target.createTarget",
-                            {
-                                "url": "about:blank",
-                                "browserContextId": created.pop(),
-                                "hidden": True,
-                                "background": True,
-                            },
-                        )
-                        target_id = target["targetId"]
-                    yield await opened.value
-                    return
-            finally:
-                await context.close()
-            await asyncio.sleep(0.1)
-        pytest.fail("A task-owned Chrome context could not be identified.")
-    finally:
-        try:
-            if target_id:
-                for attempt in range(50):
-                    targets = (await control.send("Target.getTargets"))["targetInfos"]
-                    if not any(target["targetId"] == target_id for target in targets):
-                        break
-                    if attempt == 10:
-                        await control.send(
-                            "Target.closeTarget", {"targetId": target_id}
-                        )
-                    await asyncio.sleep(0.1)
-                else:
-                    pytest.fail("A task-owned Chrome target remained open.")
-        finally:
-            await control.detach()
 
 
 def png(width: int) -> bytes:
@@ -141,13 +59,13 @@ async def upload_photo(session: ClientSession, backend: RustBackend) -> str:
 
 
 async def test_catalog_keeps_matching_cards_and_reconciles_changes(
-    hass: HomeAssistant, rust_backend: RustBackend, catalog_page: Page
+    hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
 ) -> None:
     session = async_get_clientsession(hass)
     await populate_equipment(
         hass, rust_backend, product_photo=await upload_photo(session, rust_backend)
     )
-    page = catalog_page
+    page = browser_page
     photo_requests: list[str] = []
 
     def photo_request(request: Request) -> None:
@@ -254,3 +172,31 @@ async def test_catalog_keeps_matching_cards_and_reconciles_changes(
     assert not await current_meter.evaluate("element => element.isConnected")
     await page.get_by_role("link", name="Equipment", exact=True).click()
     await expect(new_photo).to_be_visible()
+
+
+async def test_select_device_by_area_with_keyboard(
+    hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
+) -> None:
+    await publish_areas(
+        async_get_clientsession(hass), rust_backend, garage_area="Test workshop"
+    )
+    page = browser_page
+    await page.goto(f"{rust_backend.origin}/#equipment/new")
+    await connect(page, rust_backend)
+    editor = page.get_by_role("dialog", name="Add equipment")
+    await editor.get_by_text("Linked Home Assistant devices and entities").click()
+    search = editor.get_by_role("combobox", name="Find a device or entity")
+    await search.fill("Test workshop")
+    choices = editor.get_by_role("listbox", name="Matching devices and entities")
+    await expect(choices.get_by_role("option")).to_have_count(1)
+    await expect(choices.get_by_role("option")).to_contain_text("Example garage")
+    await search.press("ArrowDown")
+    await search.press("Enter")
+    await expect(
+        editor.get_by_role("button", name="Remove Example garage")
+    ).to_be_visible()
+    await expect(search).to_be_focused()
+    await editor.get_by_label("Name", exact=True).fill("Test device")
+    await editor.get_by_role("button", name="Save equipment").click()
+    detail = page.get_by_role("dialog", name="Test device")
+    await expect(detail.locator("#equipment-place")).to_contain_text("Test workshop")

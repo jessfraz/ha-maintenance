@@ -20,7 +20,9 @@
             <path fill="none" d="M184 146v38l25 16"/>
           </g>
         </svg></span>
-      <button id="add" hidden>Add item</button>
+      <button id="refresh" type="button" class="quiet" aria-label="Refresh maintenance" hidden>Refresh</button>
+      <button id="add" type="button" hidden>Add task</button>
+      <button id="add-equipment" type="button" hidden>Add equipment</button>
     </header>
     <main>
       <p id="notice" role="status" aria-live="polite"></p>
@@ -43,46 +45,29 @@
       <nav id="maintenance-views" hidden></nav>
       <section id="dashboard" hidden aria-label="Maintenance dashboard">
         <h1 class="sr-only">Maintenance</h1>
-        <section id="standing-instructions" class="standing-instructions" hidden aria-labelledby="standing-instructions-title">
-          <h2 id="standing-instructions-title">Standing instructions</h2>
-          <div id="instruction-list" class="items"></div>
-        </section>
-        <div class="queue-heading">
-          <div>
-            <h2 id="queue-title">Queue</h2>
-          </div>
-          <button id="refresh" class="quiet" aria-label="Refresh maintenance">
-            Refresh
-          </button>
+        <h2 id="queue-title" tabindex="-1">Task queue</h2>
+        <div class="queue-overview">
+          <div id="summary"></div>
+          <div id="completion-metrics" aria-label="Completion activity"></div>
         </div>
-        <div
-          id="summary"
-          class="summary"
-          aria-label="Maintenance summary"
-        ></div>
+        <div id="task-views"></div>
         <div class="toolbar">
           <label class="search" for="query"
             ><span class="sr-only">Search maintenance items</span>
             <input
               id="query"
               type="search"
-              placeholder="Search task, item, location, or group"
+              maxlength="200" placeholder="Search task, item, location, or group"
               autocomplete="off"
             ></label
-          >
-          <label class="view-filter" for="view"
-            >View<select id="view">
-              <option value="active">Active</option>
-              <option value="overdue">Overdue</option>
-              <option value="due_soon">Due in 14 days</option>
-              <option value="completed">Completed</option>
-              <option value="history">With completion history</option>
-              <option value="archived">Archived</option>
-            </select></label
           >
         </div>
         <p id="list-status" class="muted" role="status"></p>
         <div id="list" class="items" aria-busy="false"></div>
+        <details id="standing-instructions" class="kit-disclosure standing-instructions" hidden>
+          <summary>Standing instructions</summary>
+          <div id="instruction-list" class="items"></div>
+        </details>
         <details id="installation" class="installation" hidden>
           <summary>
             Installation <span id="installation-summary" class="muted"></span>
@@ -101,17 +86,20 @@
       <section id="equipment-view" hidden aria-labelledby="equipment-title">
         <div class="equipment-heading">
           <h2 id="equipment-title" tabindex="-1">Equipment</h2>
-          <button id="add-equipment" type="button">Add equipment</button>
         </div>
-        <div class="equipment-toolbar">
-          <label for="equipment-search">Search<input id="equipment-search" type="search" placeholder="Name, model, or serial number" autocomplete="off"></label>
-          <label for="equipment-manufacturer-filter">Manufacturer<select id="equipment-manufacturer-filter"><option value="">All</option></select></label>
-          <label for="equipment-location-filter">Location<select id="equipment-location-filter"><option value="">All</option></select></label>
-          <label for="equipment-category-filter">Category<select id="equipment-category-filter"><option value="">All</option></select></label>
-        </div>
-        <div class="equipment-visibility">
-          <label class="equipment-check" for="equipment-retired"><input id="equipment-retired" type="checkbox">Show retired</label>
-          <label class="equipment-check" for="equipment-archived"><input id="equipment-archived" type="checkbox">Show archived</label>
+        <div class="kit-filter-toolbar">
+          <div class="kit-filter-search"><label for="equipment-search">Search<input id="equipment-search" type="search" placeholder="Name, model, or serial number" autocomplete="off"></label></div>
+          <details id="equipment-filters" class="kit-disclosure">
+            <summary>Filters</summary>
+            <div class="kit-filter-fields">
+              <label for="equipment-manufacturer-filter">Manufacturer<select id="equipment-manufacturer-filter"><option value="">All</option></select></label>
+              <label for="equipment-location-filter">Location<select id="equipment-location-filter"><option value="">All</option></select></label>
+              <label for="equipment-category-filter">Category<select id="equipment-category-filter"><option value="">All</option></select></label>
+              <label class="equipment-check" for="equipment-retired"><input id="equipment-retired" type="checkbox">Show retired</label>
+              <label class="equipment-check" for="equipment-archived"><input id="equipment-archived" type="checkbox">Show archived</label>
+            </div>
+          </details>
+          <button id="reset-equipment-filters" class="quiet" type="button" hidden>Clear filters</button>
         </div>
         <p id="equipment-status" class="muted" role="status"></p>
         <p id="equipment-error" role="alert"></p>
@@ -119,7 +107,7 @@
         <div id="equipment-empty" class="empty" hidden>
           <h3><span id="equipment-empty-heading" role="status"></span></h3>
           <p id="equipment-empty-help" class="muted" hidden></p>
-          <button id="clear-equipment-filters" class="quiet" type="button" hidden>Clear filters</button>
+          <button id="clear-equipment-filters" class="quiet" type="button" hidden>Clear search and filters</button>
         </div>
         <div id="equipment-grid" class="equipment-grid"></div>
       </section>
@@ -145,7 +133,7 @@
         <p id="detail-error" role="alert"></p>
         <section class="history" aria-labelledby="history-title">
           <h3 id="history-title">Completion history</h3>
-          <ol id="events"></ol>
+          <ol id="events" class="kit-activity-feed"></ol>
           <p id="events-status" class="muted" role="status"></p>
           <button id="more-events" class="quiet" hidden>Load more history</button>
         </section>
@@ -202,14 +190,15 @@
           <details class="equipment-editor-section">
             <summary>Linked maintenance tasks</summary>
             <div id="equipment-tasks-chosen" class="equipment-editor-rows"></div>
-            <label for="equipment-task-search">Find a maintenance task<input id="equipment-task-search" type="search" autocomplete="off"></label>
-            <div id="equipment-task-choices" class="equipment-editor-rows"></div>
+            <div id="equipment-task-picker"><label for="equipment-task-search">Find a maintenance task<input id="equipment-task-search" type="search" autocomplete="off"></label>
+            <div id="equipment-task-choices" data-picker-results></div><p data-picker-status role="status"></p></div>
           </details>
           <details class="equipment-editor-section">
             <summary>Linked Home Assistant devices and entities</summary>
             <div id="equipment-ha-chosen" class="equipment-editor-rows"></div>
-            <label for="equipment-ha-search">Find a device or entity<input id="equipment-ha-search" type="search" autocomplete="off"></label>
-            <div id="equipment-ha-choices" class="equipment-editor-rows"></div>
+            <p id="equipment-ha-unavailable" class="muted" role="status" hidden></p>
+            <div id="equipment-ha-picker"><label for="equipment-ha-search">Find a device or entity<input id="equipment-ha-search" type="search" autocomplete="off"></label>
+            <div id="equipment-ha-choices" data-picker-results></div><p data-picker-status role="status"></p></div>
           </details>
         </div>
         <div class="dialog-footer">
@@ -221,7 +210,7 @@
     <dialog id="editor" class="dialog-panel" aria-labelledby="edit-title">
       <form id="edit-form">
         <div class="dialog-heading">
-          <h2 id="edit-title">Add maintenance item</h2>
+          <h2 id="edit-title">Add task</h2>
           <button
             type="button"
             class="quiet close"
@@ -416,10 +405,11 @@
               <summary>Link a device or entity</summary>
               <label for="ha-search">Search
                 <input id="ha-search" type="search" autocomplete="off"
-                  placeholder="Device name or entity ID">
+                  placeholder="Name, entity ID, or area">
               </label>
               <p id="ha-search-status" class="muted" role="status"></p>
-              <ul id="ha-results" class="ha-targets"></ul>
+              <p data-picker-status role="status"></p>
+              <div id="ha-results" data-picker-results></div>
             </details>
           </section>
           <label for="reorder-url"
@@ -437,7 +427,7 @@
         <p id="edit-error" role="alert"></p>
         <div class="actions">
           <button id="cancel-editor" type="button" class="quiet">Cancel</button>
-          <button id="save">Save item</button
+          <button id="save">Add task</button
           ><button id="reload-edit" type="button" class="quiet" hidden>
             Load latest version
           </button>

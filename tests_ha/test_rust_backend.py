@@ -315,7 +315,7 @@ async def test_native_app_touch_targets(
                 )
             await page.screenshot(path=str(tmp_path / "task-actions.png"))
             await detail.get_by_role("button", name="Edit", exact=True).click()
-            editor = page.get_by_role("dialog", name="Edit maintenance item")
+            editor = page.get_by_role("dialog", name="Edit task")
             await expect(editor).to_be_visible()
             controls = editor.locator(
                 'button:visible, input:not([type="checkbox"]):not([type="radio"])'
@@ -1774,9 +1774,9 @@ async def test_long_editor_keeps_actions_and_close_in_view(
                 rust_backend.owner_token
             )
             await page.get_by_role("button", name="Connect", exact=True).click()
-            await page.get_by_role("button", name="Add item", exact=True).click()
-            editor = page.get_by_role("dialog", name="Add maintenance item")
-            save = editor.get_by_role("button", name="Add item", exact=True)
+            await page.get_by_role("button", name="Add task", exact=True).click()
+            editor = page.get_by_role("dialog", name="Add task")
+            save = editor.get_by_role("button", name="Add task", exact=True)
             cancel = editor.get_by_role("button", name="Cancel", exact=True)
             close = editor.get_by_role("button", name="Close editor", exact=True)
             await expect(save).to_be_in_viewport(ratio=1)
@@ -1788,8 +1788,8 @@ async def test_long_editor_keeps_actions_and_close_in_view(
             await expect(close).to_be_in_viewport(ratio=1)
             await cancel.click()
             await expect(editor).not_to_be_visible()
-            await expect(page.get_by_role("button", name="Add item")).to_be_focused()
-            await page.get_by_role("button", name="Add item", exact=True).click()
+            await expect(page.get_by_role("button", name="Add task")).to_be_focused()
+            await page.get_by_role("button", name="Add task", exact=True).click()
             await editor.get_by_label("Item name", exact=True).fill("Example task")
             await editor.get_by_label("Task summary", exact=True).fill(
                 "Verify the example item"

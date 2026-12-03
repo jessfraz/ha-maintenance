@@ -18,6 +18,7 @@ async def seed(
     backend: RustBackend,
     *,
     equipment_details: dict[str, object] | None = None,
+    task_details: dict[str, object] | None = None,
 ) -> None:
     session = async_get_clientsession(hass)
     for endpoint, id_, record in [
@@ -30,6 +31,7 @@ async def seed(
                 "timezone": "UTC",
                 "schedule": {"kind": "once"},
                 "due": "2030-02-17",
+                **(task_details or {}),
             },
         ),
         (
@@ -120,9 +122,7 @@ async def test_standalone_view_and_dialog_history(
             await page.go_forward()
             await expect(equipment_dialog).to_be_visible()
 
-            await equipment_dialog.get_by_role(
-                "button", name="Clean the filter"
-            ).click()
+            await equipment_dialog.get_by_role("link", name="Clean the filter").click()
             await expect(task_dialog).to_be_visible()
             await expect(page).to_have_url(task)
             await expect(tasks_tab).to_have_attribute("aria-current", "page")
@@ -152,7 +152,7 @@ async def test_standalone_view_and_dialog_history(
             await tasks_tab.click()
             await page.get_by_role("link", name="Clean the filter", exact=True).click()
             await task_dialog.get_by_role("button", name="Edit", exact=True).click()
-            edit_item = page.get_by_role("dialog", name="Edit maintenance item")
+            edit_item = page.get_by_role("dialog", name="Edit task")
             await expect(page).to_have_url(f"{task}#edit")
             await page.reload()
             await connect(page, rust_backend)
@@ -169,11 +169,11 @@ async def test_standalone_view_and_dialog_history(
             await page.go_back()
             await expect(page).to_have_url(base)
             await expect(task_dialog).to_be_hidden()
-            await page.get_by_role("button", name="Add item", exact=True).click()
+            await page.get_by_role("button", name="Add task", exact=True).click()
             await expect(page).to_have_url(f"{base}#tasks/new")
             await page.reload()
             await connect(page, rust_backend)
-            add_item = page.get_by_role("dialog", name="Add maintenance item")
+            add_item = page.get_by_role("dialog", name="Add task")
             await expect(add_item).to_be_visible()
             await add_item.get_by_role("button", name="Cancel", exact=True).click()
             await expect(page).to_have_url(base)
@@ -310,13 +310,16 @@ async def test_filtered_equipment_can_clear_search_and_facets(
             await page.goto(f"{rust_backend.origin}/#equipment")
             await connect(page, rust_backend)
             search = page.get_by_role("searchbox", name="Search")
+            await page.get_by_text("Filters", exact=True).click()
             location = page.get_by_role("combobox", name="Location", exact=True)
             await location.select_option(label="Example workshop")
             await search.fill("no fictional equipment matches this")
             await expect(
                 page.get_by_text("No equipment matches these filters.")
             ).to_be_visible()
-            await page.get_by_role("button", name="Clear filters").click(timeout=3500)
+            await page.get_by_role("button", name="Clear search and filters").click(
+                timeout=3500
+            )
             await expect(search).to_have_value("")
             await expect(location).to_have_value("")
             await expect(search).to_be_focused()
@@ -382,3 +385,75 @@ async def test_long_equipment_dialog_keeps_close_visible(
             await expect(page).to_have_url(f"{rust_backend.origin}/#equipment")
         finally:
             await browser.close()
+
+
+async def test_task_queue_links_restore_the_search_and_return_focus(
+    hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
+) -> None:
+    await seed(hass, rust_backend)
+    page = browser_page
+    await page.goto(rust_backend.origin)
+    await connect(page, rust_backend)
+    search = page.get_by_role("searchbox", name="Search maintenance items")
+    await search.fill("filter")
+    filtered = f"{rust_backend.origin}/#tasks/active/q=filter"
+    await expect(page).to_have_url(filtered)
+    task = page.get_by_role("link", name="Clean the filter")
+    await task.click()
+    await expect(page).to_have_url(f"{filtered}/items/{TASK}")
+    await page.reload()
+    await connect(page, rust_backend)
+    dialog = page.get_by_role("dialog", name="Clean the filter")
+    await expect(dialog).to_be_visible()
+    await dialog.get_by_role("button", name="Close item").click()
+    await expect(page).to_have_url(filtered)
+    await expect(search).to_have_value("filter")
+    await expect(task).to_be_focused()
+
+    archived = page.get_by_role("button", name="Archived", exact=True)
+    await archived.click()
+    await expect(archived).to_have_attribute("aria-pressed", "true")
+    await expect(page).to_have_url(f"{rust_backend.origin}/#tasks/archived/q=filter")
+    await page.go_back()
+    await expect(task).to_be_visible()
+    await expect(page).to_have_url(filtered)
+    await search.fill("fixture / + %")
+    await page.reload()
+    await connect(page, rust_backend)
+    await expect(search).to_have_value("fixture / + %")
+
+
+async def test_recurring_completions_count_events_but_history_lists_tasks_once(
+    hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
+) -> None:
+    await seed(
+        hass,
+        rust_backend,
+        task_details={
+            "schedule": {
+                "kind": "recurring",
+                "interval": {"days": 1, "months": 0, "years": 0},
+            }
+        },
+    )
+    page = browser_page
+    await page.goto(rust_backend.origin)
+    await connect(page, rust_backend)
+    task = page.get_by_role("link", name="Clean the filter")
+    await task.click()
+    dialog = page.get_by_role("dialog", name="Clean the filter")
+    for count in (1, 2):
+        await dialog.get_by_role("button", name="Mark maintenance done").click()
+        await expect(dialog.locator("#events > li time")).to_have_count(count)
+    await dialog.get_by_role("button", name="Close item").click()
+    await expect(page.get_by_text("Completions recorded")).to_be_visible()
+    await expect(page.locator("#completion-metrics .kit-metric-value")).to_have_text(
+        "2"
+    )
+    await page.get_by_role("button", name="With completion history").click()
+    await expect(task).to_be_visible()
+    await expect(page.locator("#list-status")).to_have_text(
+        "1 task · most recent completion first"
+    )
+    await page.get_by_role("button", name="Completed", exact=True).click()
+    await expect(task).to_have_count(0)

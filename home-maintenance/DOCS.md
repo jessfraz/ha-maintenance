@@ -67,10 +67,11 @@ integration removes an existing empty list automatically.
 The integration must be connected with a recent owner check-in for protected
 ingress changes. A standalone owner credential retains that authority.
 
-Click a summary card to filter the queue. **Completions recorded** shows items
-with history, including recurring and archived tasks, most recent completion
-first. The count records completions, so a recurring task can contribute more
-than one. The **Completed** filter separately shows closed tasks.
+Click **Active**, **Overdue**, or **Due in 14 days** to filter the queue.
+**Completed** shows closed tasks. **With completion history** includes each task
+once, even if it recurs or has been archived, with the latest completions first.
+**Completions recorded** counts every completion event. Task links preserve the
+selected view and search when a detail is closed or the page is refreshed.
 
 To associate an appliance or sensor with an item, open its editor's **Home
 Assistant** section, choose **Link a device or entity**, and search by name or
