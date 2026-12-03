@@ -76,7 +76,8 @@ async def inventory(
         session=async_get_clientsession(hass),
     )
     monkeypatch.setattr(
-        "custom_components.home_maintenance.coordinator.is_hassio", lambda hass: True
+        "custom_components.home_maintenance._app_kit.backup.is_hassio",
+        lambda hass: True,
     )
     monkeypatch.setattr(
         "homeassistant.components.hassio.get_supervisor_client",
@@ -280,12 +281,12 @@ async def test_unavailable_backups_are_reported_honestly(
     elif failure == "timeout":
         inventory.delay = 0.03
         monkeypatch.setattr(
-            "custom_components.home_maintenance.coordinator._BACKUP_TIMEOUT_SECONDS",
+            "custom_components.home_maintenance._app_kit.backup._BACKUP_TIMEOUT_SECONDS",
             0.01,
         )
     else:
         monkeypatch.setattr(
-            "custom_components.home_maintenance.coordinator.is_hassio",
+            "custom_components.home_maintenance._app_kit.backup.is_hassio",
             lambda hass: False,
         )
     await setup_paired(hass, backend)
