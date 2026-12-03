@@ -829,14 +829,27 @@ fn static_response(
     static_response_with_cache(content, content_type, "no-store")
 }
 
+fn app_asset(
+    request: &RequestContext<Arc<Context>>,
+    content: &'static str,
+    mime: &'static str,
+) -> Result<Response<Body>, HttpError> {
+    ingress_access(request)?;
+    static_response_with_cache(
+        content,
+        mime,
+        ha_app_ui::cache_control_for(env!("HA_APP_ASSET_ID"), request.request.uri().query()),
+    )
+}
+
 fn static_response_with_cache(
-    content: String,
+    content: impl Into<Body>,
     content_type: &'static str,
     cache_control: &'static str,
 ) -> Result<Response<Body>, HttpError> {
     Response::builder().header("content-type",content_type).header("cache-control", cache_control)
         .header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
-        .header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(Body::from(content)).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
+        .header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(content.into()).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
 }
 fn dashboard(request: &RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress_access(request)?;
@@ -856,7 +869,7 @@ fn dashboard(request: &RequestContext<Arc<Context>>) -> Result<Response<Body>, H
         return Err(fail(Status::BAD_REQUEST, "invalid ingress prefix"));
     }
     static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/index.html")).replace(
+        ha_app_ui::web_asset!("index.html").replace(
             "__MAINTENANCE_BASE__",
             &format!("{}/", base.trim_end_matches('/')),
         ),
@@ -876,9 +889,9 @@ async fn detail(
 }
 #[endpoint {method=GET,path="/app.js",tags=["web"]}]
 async fn script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/app.js")),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("app.js"),
         "text/javascript; charset=utf-8",
     )
 }
@@ -886,7 +899,7 @@ async fn script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 async fn kit_script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress_access(&request)?;
     static_response_with_cache(
-        ha_app_ui::SCRIPT.into(),
+        ha_app_ui::SCRIPT,
         "text/javascript; charset=utf-8",
         ha_app_ui::asset_cache_control(request.request.uri().query()),
     )
@@ -895,24 +908,24 @@ async fn kit_script(request: RequestContext<Arc<Context>>) -> Result<Response<Bo
 async fn kit_style(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress_access(&request)?;
     static_response_with_cache(
-        ha_app_ui::STYLESHEET.into(),
+        ha_app_ui::STYLESHEET,
         "text/css; charset=utf-8",
         ha_app_ui::asset_cache_control(request.request.uri().query()),
     )
 }
 #[endpoint {method=GET,path="/shell.js",tags=["web"]}]
 async fn shell_script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/shell.js")),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("shell.js"),
         "text/javascript; charset=utf-8",
     )
 }
 #[endpoint {method=GET,path="/style.css",tags=["web"]}]
 async fn style(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        include_str!("../web/style.css").into(),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("style.css"),
         "text/css; charset=utf-8",
     )
 }

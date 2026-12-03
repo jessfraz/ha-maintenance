@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use crate::{
     api::{
-        Context, ItemHeaders, ItemPath, PrivateHeaders, administrator, fail, header, idempotency,
-        ingress_access, page_limit, private, revision, static_response,
+        Context, ItemHeaders, ItemPath, PrivateHeaders, administrator, app_asset, fail, header,
+        idempotency, page_limit, private, revision,
     },
     equipment::{
         Equipment, EquipmentId, EquipmentImport, EquipmentImportApply, EquipmentImportPlan,
@@ -307,9 +307,9 @@ async fn equipment_import_apply(
 async fn equipment_script(
     request: RequestContext<Arc<Context>>,
 ) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        ha_app_ui::version_asset_links(include_str!("../../web/equipment.js")),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("equipment.js"),
         "text/javascript; charset=utf-8",
     )
 }
