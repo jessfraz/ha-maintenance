@@ -116,11 +116,16 @@
         <p id="equipment-status" class="muted" role="status"></p>
         <p id="equipment-error" role="alert"></p>
         <button id="retry-equipment" class="quiet" type="button" hidden>Retry</button>
+        <div id="equipment-empty" class="empty" hidden>
+          <h3><span id="equipment-empty-heading" role="status"></span></h3>
+          <p id="equipment-empty-help" class="muted" hidden></p>
+          <button id="clear-equipment-filters" class="quiet" type="button" hidden>Clear filters</button>
+        </div>
         <div id="equipment-grid" class="equipment-grid"></div>
       </section>
     </main>
     <footer id="app-footer" class="app-footer" hidden></footer>
-    <dialog id="detail" aria-labelledby="detail-title">
+    <dialog id="detail" class="dialog-panel" aria-labelledby="detail-title">
       <div class="dialog-heading">
         <div><p id="detail-location" class="eyebrow"></p><h2 id="detail-title"></h2></div>
         <button
@@ -132,31 +137,35 @@
           ×
         </button>
       </div>
-      <div id="detail-content"></div>
-      <section id="detail-equipment" class="equipment-section" hidden></section>
-      <div id="actions" class="actions"></div>
-      <p id="detail-status" class="muted" role="status" aria-live="polite"></p>
-      <p id="detail-error" role="alert"></p>
-      <section class="history" aria-labelledby="history-title">
-        <h3 id="history-title">Completion history</h3>
-        <ol id="events"></ol>
-        <p id="events-status" class="muted" role="status"></p>
-        <button id="more-events" class="quiet" hidden>Load more history</button>
-      </section>
+      <div id="detail-body" class="dialog-body">
+        <div id="detail-content"></div>
+        <section id="detail-equipment" class="equipment-section" hidden></section>
+        <div id="actions" class="actions"></div>
+        <p id="detail-status" class="muted" role="status" aria-live="polite"></p>
+        <p id="detail-error" role="alert"></p>
+        <section class="history" aria-labelledby="history-title">
+          <h3 id="history-title">Completion history</h3>
+          <ol id="events"></ol>
+          <p id="events-status" class="muted" role="status"></p>
+          <button id="more-events" class="quiet" hidden>Load more history</button>
+        </section>
+      </div>
     </dialog>
-    <dialog id="equipment-detail" aria-labelledby="equipment-detail-title">
+    <dialog id="equipment-detail" class="dialog-panel" aria-labelledby="equipment-detail-title">
       <div class="dialog-heading">
         <div><h2 id="equipment-detail-title" tabindex="-1"></h2><p id="equipment-place"></p></div>
         <button id="close-equipment-detail" type="button" class="quiet close" aria-label="Close equipment details">×</button>
       </div>
-      <button id="equipment-back" type="button" class="quiet" hidden></button>
-      <div id="equipment-detail-content"></div>
-      <p id="equipment-detail-error" role="alert"></p>
-      <section id="equipment-tasks" class="equipment-section" aria-labelledby="equipment-tasks-title">
-        <h3 id="equipment-tasks-title">Maintenance tasks</h3>
-        <div id="equipment-task-links"></div>
-      </section>
-      <div class="actions"><button id="edit-equipment" type="button" class="quiet">Edit equipment</button></div>
+      <div id="equipment-detail-body" class="dialog-body">
+        <button id="equipment-back" type="button" class="quiet" hidden></button>
+        <div id="equipment-detail-content"></div>
+        <p id="equipment-detail-error" role="alert"></p>
+        <section id="equipment-tasks" class="equipment-section" aria-labelledby="equipment-tasks-title">
+          <h3 id="equipment-tasks-title">Maintenance tasks</h3>
+          <div id="equipment-task-links"></div>
+        </section>
+        <div class="actions"><button id="edit-equipment" type="button" class="quiet">Edit equipment</button></div>
+      </div>
     </dialog>
     <dialog id="equipment-editor" class="dialog-panel" aria-labelledby="equipment-edit-title">
       <form id="equipment-edit-form">

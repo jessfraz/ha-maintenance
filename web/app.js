@@ -1226,9 +1226,9 @@ async function updateChecklist(item, stepId, completed) {
   } finally {
     checklistBusy.delete(item.id);
     if (selected?.id === item.id && byId("detail").open) {
-      const scroll = byId("detail").scrollTop;
+      const scroll = byId("detail-body").scrollTop;
       renderDetail();
-      byId("detail").scrollTop = scroll;
+      byId("detail-body").scrollTop = scroll;
       if (
         generation === detailGeneration &&
         document.activeElement === document.body

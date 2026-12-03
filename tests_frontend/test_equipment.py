@@ -214,7 +214,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await connect(page, rust_backend)
             await page.get_by_role("link", name="Equipment", exact=True).click()
             grid = page.locator("#equipment-grid")
-            card = grid.get_by_role("button", name="Example controller family")
+            card = grid.get_by_role("link", name="Example controller family")
             await expect(card).to_contain_text("Back Hall")
             await expect(card).to_contain_text("Garage")
             await expect(card).to_contain_text("Honeywell · CM-5 · 2 units")
@@ -222,9 +222,9 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
                 card.get_by_text("Location differs", exact=True)
             ).to_be_visible()
             await expect(
-                grid.get_by_role("button", name="Receipt Printer")
+                grid.get_by_role("link", name="Receipt Printer")
             ).to_have_count(0)
-            legacy = grid.get_by_role("button", name="Legacy monitor")
+            legacy = grid.get_by_role("link", name="Legacy monitor")
             await expect(legacy.locator(".equipment-card-meta")).to_have_text("Storage")
             await verify_layout(page, tmp_path, "equipment-mobile")
 
@@ -241,16 +241,21 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             )
             await expect(card).to_contain_text("1 matching component")
             await search.fill("label")
-            await expect(page.locator("#equipment-status")).to_have_text(
-                "No equipment matches these filters."
-            )
+            await expect(
+                page.get_by_text("No equipment matches these filters.")
+            ).to_be_visible()
             await search.fill("receipt")
             await card.click()
             product = page.get_by_role("dialog", name="Example controller family")
             await expect(
-                product.get_by_role("button", name="Garden controller")
+                product.get_by_role("link", name="Garden controller")
             ).to_have_count(0)
-            await product.get_by_role("button", name="Workshop controller").click()
+            workshop_link = product.get_by_role("link", name="Workshop controller")
+            await expect(workshop_link).to_have_attribute(
+                "href",
+                f"{rust_backend.origin}/#equipment/unit/example-workshop",
+            )
+            await workshop_link.click()
             workshop = page.get_by_role("dialog", name="Workshop controller")
             await expect(
                 workshop.get_by_text("Garage · Honeywell · CM-5")
@@ -262,7 +267,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
                 )
             ).to_be_visible()
             await page.screenshot(path=str(tmp_path / "system-mobile.png"))
-            await workshop.get_by_role("button", name="Shared sensor").click()
+            await workshop.get_by_role("link", name="Shared sensor").click()
             sensor = page.get_by_role("dialog", name="Shared sensor")
             await expect(sensor.locator("#equipment-place")).to_have_text(
                 "Fallback Workroom"
@@ -270,8 +275,8 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await expect(
                 sensor.get_by_text("Catalog location is", exact=False)
             ).to_have_count(0)
-            await sensor.get_by_role("button", name="Workshop controller").click()
-            await workshop.get_by_role("button", name="Receipt Printer").click()
+            await sensor.get_by_role("link", name="Workshop controller").click()
+            await workshop.get_by_role("link", name="Receipt Printer").click()
             printer = page.get_by_role("dialog", name="Receipt Printer")
             await expect(
                 printer.get_by_role("link", name="Original product")
@@ -296,13 +301,13 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await printer.get_by_role("button", name="Check paper tray").click()
             task = page.get_by_role("dialog", name="Check paper tray")
             await expect(task).to_be_visible()
-            await task.get_by_role("button", name="Receipt Printer").click()
+            await task.get_by_role("link", name="Receipt Printer").click()
             await expect(printer).to_be_visible()
             await printer.get_by_role("button", name="Close equipment details").click()
             await verify_layout(page, tmp_path, "equipment-desktop")
 
             await card.click()
-            await product.get_by_role("button", name="Garden controller").click()
+            await product.get_by_role("link", name="Garden controller").click()
             garden = page.get_by_role("dialog", name="Garden controller")
             await expect(garden.locator("#equipment-place")).to_have_text(
                 "Back Hall · Honeywell · CM-5"
@@ -310,7 +315,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await expect(
                 garden.get_by_text("Catalog Porch", exact=False)
             ).to_have_count(0)
-            await garden.get_by_role("button", name="Label printer").click()
+            await garden.get_by_role("link", name="Label printer").click()
             label = page.get_by_role("dialog", name="Label printer")
             await expect(label.locator("#equipment-place")).to_have_text(
                 "Office · Epson"
@@ -327,7 +332,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
                 garage_availability="offline",
             )
             await card.click()
-            await product.get_by_role("button", name="Workshop controller").click()
+            await product.get_by_role("link", name="Workshop controller").click()
             await expect(workshop.locator("#equipment-place")).to_have_text(
                 "Front Hall · Honeywell · CM-5"
             )
@@ -342,9 +347,9 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             ).to_have_count(0)
             await location.select_option(value="")
 
-            retired = grid.get_by_role("button", name="Retired receiver")
-            archived = grid.get_by_role("button", name="Archived scanner")
-            remote = grid.get_by_role("button", name="Spare remote")
+            retired = grid.get_by_role("link", name="Retired receiver")
+            archived = grid.get_by_role("link", name="Archived scanner")
+            remote = grid.get_by_role("link", name="Spare remote")
             await expect(retired).to_have_count(0)
             await expect(archived).to_have_count(0)
             await search.fill("Spare remote")
@@ -357,7 +362,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await retired.click()
             receiver = page.get_by_role("dialog", name="Retired receiver", exact=True)
             await expect(
-                receiver.get_by_role("button", name="Spare remote")
+                receiver.get_by_role("link", name="Spare remote")
             ).to_be_visible()
             await receiver.get_by_role("button", name="Close equipment details").click()
             await search.clear()

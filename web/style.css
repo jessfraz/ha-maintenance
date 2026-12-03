@@ -883,7 +883,7 @@ dialog .dialog-heading h2 {
   gap: 12px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
 }
-button.equipment-card {
+a.equipment-card {
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -894,6 +894,9 @@ button.equipment-card {
   overflow: hidden;
   padding: 0 0 12px;
   text-align: start;
+  text-decoration: none;
+  font-weight: 550;
+  line-height: 1.3;
   white-space: normal;
 }
 .equipment-photo-frame {
@@ -1004,10 +1007,25 @@ button.equipment-card {
   gap: 2px;
   padding: 4px 0 8px;
 }
-.equipment-related-unit button {
+.equipment-unit-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-size);
   justify-self: start;
+  padding: 10px 16px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  font-weight: 550;
+  line-height: 1.3;
   text-align: start;
+  text-decoration: none;
   white-space: normal;
+}
+@media (hover: hover) and (pointer: fine) {
+  a.equipment-card:hover,
+  .equipment-unit-link:hover {
+    background: var(--soft);
+  }
 }
 .equipment-related-unit small {
   color: var(--muted);
@@ -1144,4 +1162,12 @@ button.equipment-card {
   .equipment-toolbar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+#detail-body,
+#equipment-detail-body {
+  padding-block-start: var(--space-4);
+}
+#clear-equipment-filters {
+  margin-top: var(--space-4);
 }

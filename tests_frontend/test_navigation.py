@@ -13,7 +13,12 @@ PANEL_PREFIX = "/app/example-maintenance"
 INGRESS_PREFIX = "/api/hassio_ingress/example-session/"
 
 
-async def seed(hass: HomeAssistant, backend: RustBackend) -> None:
+async def seed(
+    hass: HomeAssistant,
+    backend: RustBackend,
+    *,
+    equipment_details: dict[str, object] | None = None,
+) -> None:
     session = async_get_clientsession(hass)
     for endpoint, id_, record in [
         (
@@ -27,7 +32,11 @@ async def seed(hass: HomeAssistant, backend: RustBackend) -> None:
                 "due": "2030-02-17",
             },
         ),
-        ("equipment", EQUIPMENT, {"name": "Filter housing", "item_ids": [TASK]}),
+        (
+            "equipment",
+            EQUIPMENT,
+            {"name": "Filter housing", "item_ids": [TASK], **(equipment_details or {})},
+        ),
     ]:
         async with session.post(
             f"{backend.origin}/v1/{endpoint}",
@@ -68,7 +77,7 @@ async def test_standalone_view_and_dialog_history(
             task_dialog = page.get_by_role("dialog", name="Clean the filter")
             await equipment_tab.click()
             await expect(page).to_have_url(equipment)
-            await page.get_by_role("button", name="Filter housing").click()
+            await page.get_by_role("link", name="Filter housing").click()
             await expect(equipment_dialog).to_be_visible()
             await expect(page).to_have_url(unit)
 
@@ -122,7 +131,7 @@ async def test_standalone_view_and_dialog_history(
             await expect(page).to_have_url(unit)
             await page.go_forward()
             await expect(task_dialog).to_be_visible()
-            await task_dialog.get_by_role("button", name="Filter housing").click()
+            await task_dialog.get_by_role("link", name="Filter housing").click()
             await expect(equipment_dialog).to_be_visible()
             await expect(page).to_have_url(unit)
 
@@ -258,7 +267,9 @@ async def test_home_assistant_panel_owns_the_visible_route(
             await expect(task).to_have_attribute("href", f"{base}/items/{TASK}")
             await equipment_tab.click()
             await expect(page).to_have_url(equipment)
-            await frame.get_by_role("button", name="Filter housing").click()
+            housing = frame.get_by_role("link", name="Filter housing")
+            await expect(housing).to_have_attribute("href", unit)
+            await housing.click()
             await expect(page).to_have_url(unit)
             dialog = frame.get_by_role("dialog", name="Filter housing")
             await expect(dialog).to_be_visible()
@@ -284,5 +295,90 @@ async def test_home_assistant_panel_owns_the_visible_route(
             await dialog.get_by_role("button", name="Close equipment details").click()
             await expect(page).to_have_url(equipment)
             await expect(dialog).to_be_hidden()
+        finally:
+            await browser.close()
+
+
+async def test_filtered_equipment_can_clear_search_and_facets(
+    hass: HomeAssistant, rust_backend: RustBackend
+) -> None:
+    await seed(hass, rust_backend, equipment_details={"location": "Example workshop"})
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page(viewport={"width": 390, "height": 844})
+            await page.goto(f"{rust_backend.origin}/#equipment")
+            await connect(page, rust_backend)
+            search = page.get_by_role("searchbox", name="Search")
+            location = page.get_by_role("combobox", name="Location", exact=True)
+            await location.select_option(label="Example workshop")
+            await search.fill("no fictional equipment matches this")
+            await expect(
+                page.get_by_text("No equipment matches these filters.")
+            ).to_be_visible()
+            await page.get_by_role("button", name="Clear filters").click(timeout=3500)
+            await expect(search).to_have_value("")
+            await expect(location).to_have_value("")
+            await expect(search).to_be_focused()
+            await expect(page.locator(".equipment-card")).to_have_count(1)
+            assert "no fictional equipment" not in page.url
+        finally:
+            await browser.close()
+
+
+async def test_catalog_equipment_links_to_its_bookmark(
+    hass: HomeAssistant, rust_backend: RustBackend
+) -> None:
+    await seed(hass, rust_backend)
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page()
+            route = f"{rust_backend.origin}/#equipment/unit/{EQUIPMENT}"
+            await page.goto(f"{rust_backend.origin}/#equipment")
+            await connect(page, rust_backend)
+            card = page.get_by_role("link", name="Filter housing", exact=True)
+            await expect(card).to_have_attribute("href", route, timeout=3500)
+            await card.click()
+            await expect(page).to_have_url(route)
+            await expect(
+                page.get_by_role("dialog", name="Filter housing")
+            ).to_be_visible()
+        finally:
+            await browser.close()
+
+
+async def test_long_equipment_dialog_keeps_close_visible(
+    hass: HomeAssistant, rust_backend: RustBackend
+) -> None:
+    await seed(
+        hass,
+        rust_backend,
+        equipment_details={
+            "resources": [
+                {
+                    "kind": "manual",
+                    "label": f"Example manual {index}",
+                    "url": f"https://example.invalid/manual/{index}",
+                }
+                for index in range(16)
+            ]
+        },
+    )
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page(viewport={"width": 390, "height": 600})
+            await page.goto(f"{rust_backend.origin}/#equipment/unit/{EQUIPMENT}")
+            await connect(page, rust_backend)
+            dialog = page.get_by_role("dialog", name="Filter housing")
+            close = dialog.get_by_role("button", name="Close equipment details")
+            await dialog.get_by_role(
+                "link", name="Example manual 15 (opens in a new tab)"
+            ).scroll_into_view_if_needed()
+            await expect(close).to_be_in_viewport(timeout=3500)
+            await close.click()
+            await expect(dialog).to_be_hidden()
+            await expect(page).to_have_url(f"{rust_backend.origin}/#equipment")
         finally:
             await browser.close()
