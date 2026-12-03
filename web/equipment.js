@@ -1,4 +1,4 @@
-import { createImageLoader, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js";
+import { createImageLoader, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
 const equipmentPath = (id) => `v1/equipment/${encodeURIComponent(id)}`;
@@ -147,6 +147,7 @@ export function setupEquipment({
   let records = [];
   let unitsById = unitIndex(records);
   let displayedProducts = new Map();
+  let renderedCards = new Map();
   let areasByReference = new Map();
   let active = "tasks";
   let shownRoute = null;
@@ -169,6 +170,7 @@ export function setupEquipment({
   const readPhoto = photoReader(request);
   const gridPhotos = createImageLoader();
   const detailPhotos = createImageLoader();
+  const grid = byId("equipment-grid");
   const detail = byId("equipment-detail");
   const equipmentRoutes = new WeakMap();
   const editor = byId("equipment-editor");
@@ -242,15 +244,15 @@ export function setupEquipment({
     return places.length > 2 ? countLabel(places.length, "location") : places.join(" · ");
   }
 
-  function photoFrame(item, path, loader, alt, eager = false) {
-    const frame = node("div", undefined, "equipment-photo-frame");
-    if (!alt) frame.setAttribute("aria-hidden", "true");
-    loader.mount(frame, {
+  function photoFrame(sha, path, loader, alt, eager = false) {
+    const frame = loader.frame({
       alt, eager,
-      source: item.photo_sha256 ? (signal) => readPhoto(path, item.photo_sha256, signal) : null,
+      source: sha ? (signal) => readPhoto(path, sha, signal) : null,
       emptyText: "No photo",
       errorText: "Photo unavailable",
     });
+    frame.className = "equipment-photo-frame";
+    if (!alt) frame.setAttribute("aria-hidden", "true");
     return frame;
   }
 
@@ -292,9 +294,13 @@ export function setupEquipment({
     nav.setActive(view);
     if (view !== active) {
       active = view;
-      if (view === "equipment") catalogLoad = loadCatalog();
-      else {
+      if (view === "equipment") {
+        if (records.length) renderCatalog();
+        catalogLoad = loadCatalog();
+      } else {
         gridPhotos.reset();
+        grid.replaceChildren();
+        renderedCards.clear();
         renderTasks();
       }
     }
@@ -307,7 +313,7 @@ export function setupEquipment({
     byId("equipment-status").textContent = "Loading equipment…";
     byId("equipment-empty").hidden = true;
     byId("equipment-error").textContent = "";
-    byId("equipment-grid").setAttribute("aria-busy", "true");
+    grid.setAttribute("aria-busy", "true");
     byId("retry-equipment").hidden = true;
     try {
       const [rows, registry] = await Promise.all([allPages("v1/equipment", true), loadRegistry()]);
@@ -324,7 +330,7 @@ export function setupEquipment({
       byId("equipment-error").textContent = errorMessage(error);
       byId("retry-equipment").hidden = false;
     } finally {
-      if (current === generation) byId("equipment-grid").setAttribute("aria-busy", "false");
+      if (current === generation) grid.setAttribute("aria-busy", "false");
     }
   }
 
@@ -404,9 +410,10 @@ export function setupEquipment({
     cards.push(...products.values());
     cards.sort((a, b) => a.item.name.localeCompare(b.item.name)
       || (a.item.model || "").localeCompare(b.item.model || "") || a.item.id.localeCompare(b.item.id));
-    gridPhotos.reset();
-    byId("equipment-grid").replaceChildren(...cards.map(({ item, units, components }) => {
-      const trigger = equipmentLink("", selection(units ? "product" : "unit", item.id), "equipment-card");
+    const nextCards = new Map();
+    for (const { item, units, components } of cards) {
+      const kind = units ? "product" : "unit";
+      const key = equipmentHash(kind, item.id);
       const match = components && (query || filtering) ? countLabel(components, "matching component") : null;
       const retiredCount = units?.filter((unit) => !unit.catalog_archived && unit.status === "retired").length;
       const archivedCount = units?.filter((unit) => unit.catalog_archived).length;
@@ -414,16 +421,31 @@ export function setupEquipment({
         ? metadata(item.name, productLocations(units), item.manufacturer, item.model, countLabel(units.length, "unit"), match,
           retiredCount ? `${retiredCount} retired` : null, archivedCount ? `${archivedCount} archived` : null)
         : [unitMetadata(item), match].filter(Boolean).join(" · ");
-      trigger.append(
-        photoFrame(item, units ? productPath(item.id) : equipmentPath(item.id), gridPhotos, ""),
-        node("span", item.name, "equipment-card-name"),
-      );
-      if (meta) trigger.append(node("span", meta, "equipment-card-meta"));
-      if ((units ?? [item]).some((unit) => differingLocations.has(unit.id))) {
-        trigger.append(node("span", locationIssueText, "equipment-location-issue"));
+      const issue = (units ?? [item]).some((unit) => differingLocations.has(unit.id));
+      const previous = renderedCards.get(key);
+      const link = previous?.link ?? equipmentLink("", selection(kind, item.id), "equipment-card");
+      const name = item.name;
+      const sha = item.photo_sha256 ?? null;
+      const photo = previous && previous.sha === sha ? previous.photo
+        : photoFrame(sha, units ? productPath(item.id) : equipmentPath(item.id), gridPhotos, "");
+      if (!previous || previous.name !== name || previous.meta !== meta
+        || previous.issue !== issue || previous.photo !== photo) {
+        const content = [photo, node("span", name, "equipment-card-name")];
+        if (meta) content.push(node("span", meta, "equipment-card-meta"));
+        if (issue) content.push(node("span", locationIssueText, "equipment-location-issue"));
+        link.replaceChildren(...content);
       }
-      return trigger;
-    }));
+      nextCards.set(key, { link, photo, sha, name, meta, issue });
+    }
+    for (const [key, { link }] of renderedCards) {
+      if (!nextCards.has(key)) link.remove();
+    }
+    let index = 0;
+    for (const { link } of nextCards.values()) {
+      if (grid.children[index] !== link) grid.insertBefore(link, grid.children[index] ?? null);
+      index++;
+    }
+    renderedCards = nextCards;
     const units = cards.reduce((total, card) => total + (card.units?.length ?? 1), 0);
     const components = cards.reduce((total, card) => total + card.components, 0);
     const counts = [countLabel(cards.length, "item")];
@@ -486,7 +508,7 @@ export function setupEquipment({
     const facts = node("div", undefined, "equipment-facts");
     if (item.photo_sha256) {
       overview.classList.add("with-photo");
-      overview.append(photoFrame(item, path, detailPhotos, `Photo of ${item.name}`, true));
+      overview.append(photoFrame(item.photo_sha256, path, detailPhotos, `Photo of ${item.name}`, true));
     }
     overview.append(facts);
     content.replaceChildren(overview);
@@ -840,8 +862,7 @@ export function setupEquipment({
     detail.close();
     if (wasOpen && restoreFocus) {
       const link = detailOpener?.dataset.equipmentLink;
-      const replacement = link && [...byId("equipment-grid").children]
-        .find((card) => card.dataset.equipmentLink === link);
+      const replacement = link && renderedCards.get(link)?.link;
       const target = detailOpener?.isConnected ? detailOpener : replacement || byId("equipment-title");
       target.focus();
     }

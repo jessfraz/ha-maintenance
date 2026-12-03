@@ -72,6 +72,13 @@ def _online_equipment(hass: HomeAssistant, registry: ReadyRegistry) -> dict[str,
         device = devices.async_get(owner)
         if not isinstance(device, dr.DeviceEntry) or device.entry_type is not None:
             continue
+        # UniFi Access registers its site-wide controls under the config entry ID.
+        if (
+            entity.platform == "unifi_access"
+            and entity.config_entry_id is not None
+            and (entity.platform, entity.config_entry_id) in device.identifiers
+        ):
+            continue
         if entity.platform == "unifi":
             # UniFi Network also creates clients, which have no hardware model
             # or board revision. WLANs are service entries. See Core unifi/entity.py.
