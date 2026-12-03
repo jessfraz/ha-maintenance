@@ -67,10 +67,11 @@ integration removes an existing empty list automatically.
 The integration must be connected with a recent owner check-in for protected
 ingress changes. A standalone owner credential retains that authority.
 
-Click a summary card to filter the queue. **Completions recorded** shows items
-with history, including recurring and archived tasks, most recent completion
-first. The count records completions, so a recurring task can contribute more
-than one. The **Completed** filter separately shows closed tasks.
+Click **Active**, **Overdue**, or **Due in 14 days** to filter the queue.
+**Completed** shows closed tasks. **With completion history** includes each task
+once, even if it recurs or has been archived, with the latest completions first.
+**Completions recorded** counts every completion event. Task links preserve the
+selected view and search when a detail is closed or the page is refreshed.
 
 To associate an appliance or sensor with an item, open its editor's **Home
 Assistant** section, choose **Link a device or entity**, and search by name or
@@ -277,7 +278,7 @@ docker run --detach --name maintenance --restart unless-stopped \
   --mount type=volume,source=maintenance-data,target=/data \
   --env MAINTENANCE_API_TOKEN \
   --env MAINTENANCE_INTEGRATION_TOKEN \
-  ghcr.io/jessfraz/ha-maintenance:0.13.4
+  ghcr.io/jessfraz/ha-maintenance:0.13.5
 ```
 
 The image supports amd64 and arm64. The server runs as uid 10001 and keeps its

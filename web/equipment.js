@@ -1,4 +1,4 @@
-import { createImageLoader, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createFilterToolbar, createImageLoader, createSearchPicker, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
 const equipmentPath = (id) => `v1/equipment/${encodeURIComponent(id)}`;
@@ -48,7 +48,7 @@ function section(title) {
   return result;
 }
 
-function referenceKey(reference) {
+export function referenceKey(reference) {
   return `${reference.instance_id}/${reference.kind}/${reference.id}`;
 }
 
@@ -140,9 +140,9 @@ async function normalizedPhoto(file) {
 }
 
 export function setupEquipment({
-  api, request, errorMessage, safeLink, openTask, renderTasks,
+  api, request, errorMessage, safeLink, taskLink, renderTasks,
   routeUrl, navigate, returnTo, dismissRoute, retryRoute,
-  homeAssistantLink, homeAssistantName, loadRegistry,
+  homeAssistantLink, homeAssistantName, homeAssistantOptions, loadRegistry,
 }) {
   let records = [];
   let unitsById = unitIndex(records);
@@ -290,6 +290,8 @@ export function setupEquipment({
   function showView(view) {
     byId("dashboard").hidden = view !== "tasks";
     byId("add").hidden = view !== "tasks" || !canBrowse;
+    byId("refresh").hidden = view !== "tasks";
+    byId("add-equipment").hidden = view !== "equipment" || !canBrowse;
     byId("equipment-view").hidden = view !== "equipment";
     nav.setActive(view);
     if (view !== active) {
@@ -373,7 +375,9 @@ export function setupEquipment({
   function renderCatalog() {
     const query = textKey(byId("equipment-search").value);
     const filters = catalogFilters.map((field) => [field, byId(`equipment-${field}-filter`).value]);
-    const filtering = filters.some(([, value]) => value);
+    const filterCount = filters.filter(([, value]) => value).length;
+    filterToolbar.update(filterCount + Number(byId("equipment-retired").checked) + Number(byId("equipment-archived").checked));
+    const filtering = filterCount > 0;
     const visible = records.filter(unitVisible);
     const matchingRoots = new Set();
     const wholeProducts = new Set();
@@ -562,8 +566,12 @@ export function setupEquipment({
       }
     }
     if (specs.length) {
-      const fields = node("dl", undefined, "equipment-specs");
-      for (const [label, value] of specs) fields.append(node("dt", label), node("dd", value));
+      const fields = node("dl", undefined, "kit-detail-list");
+      for (const [label, value] of specs) {
+        const pair = node("div");
+        pair.append(node("dt", label), node("dd", value));
+        fields.append(pair);
+      }
       facts.append(fields);
     }
     const original = item.reorder_url && safeLink(item.reorder_url, "Original product");
@@ -630,7 +638,7 @@ export function setupEquipment({
     if (!related.length) links.append(node("p", "No tasks linked.", "muted"));
     for (const task of related) {
       const entry = node("div", undefined, "equipment-linked-task");
-      entry.append(button(task.summary, () => void openTask(task.id)));
+      entry.append(taskLink(task.summary, task.id));
       if (!task.archived && task.occurrence?.due)
         entry.append(node("small", `Due ${displayDate.format(new Date(`${task.occurrence.due}T00:00:00`))}`));
       else if (task.last_completion?.completed_at)
@@ -710,7 +718,6 @@ export function setupEquipment({
 
   function renderTaskPicker() {
     const chosen = byId("equipment-tasks-chosen");
-    const choices = byId("equipment-task-choices");
     chosen.replaceChildren(...[...editTaskIds].map((id) => {
       const label = tasks.get(id)?.summary || id;
       return pickRow(label, "Remove", () => {
@@ -718,15 +725,15 @@ export function setupEquipment({
         renderTaskPicker();
       });
     }));
-    const query = byId("equipment-task-search").value.trim().toLowerCase();
-    const matches = [...tasks.values()].filter((item) => !editTaskIds.has(item.id)
-      && `${item.summary} ${item.name}`.toLowerCase().includes(query));
-    choices.replaceChildren(...matches.slice(0, 8).map((item) => pickRow(item.summary, "Link", () => {
-      editTaskIds.add(item.id);
-      renderTaskPicker();
-    })));
-    if (matches.length > 8) choices.append(node("p", "Search to narrow the results.", "muted"));
   }
+
+  const taskPicker = createSearchPicker(byId("equipment-task-picker"), {
+    label: "Matching maintenance tasks",
+    search: query => [...tasks.values()].filter(item => !editTaskIds.has(item.id)
+      && textKey([item.summary, item.name, item.location, item.group].filter(Boolean).join(" ")).includes(textKey(query)))
+      .slice(0, 20).map(item => ({id: item.id, label: item.summary, description: item.name})),
+    onSelect: ({id}) => { editTaskIds.add(id); renderTaskPicker(); },
+  });
 
   function pickRow(label, action, handle) {
     const row = node("div", undefined, "equipment-pick-row");
@@ -738,35 +745,34 @@ export function setupEquipment({
 
   function renderReferencePicker() {
     const chosen = byId("equipment-ha-chosen");
-    const choices = byId("equipment-ha-choices");
-    const candidate = registry?.status === "ready" ? registry : null;
-    const targets = new Map((registry?.targets ?? []).map((target) => [
-      referenceKey({ kind: target.kind, id: target.id, instance_id: registry.instance_id }), target,
-    ]));
     chosen.replaceChildren(...[...editReferences].map(([key, reference]) => pickRow(
-      targets.get(key)?.name || `Saved ${reference.kind}`, "Remove", () => {
+      homeAssistantName(reference), "Remove", () => {
         editReferences.delete(key);
         renderReferencePicker();
       },
     )));
-    if (!candidate) {
-      choices.replaceChildren(node("p", "The Home Assistant registry is unavailable. Saved links are kept.", "muted"));
-      return;
-    }
-    const query = byId("equipment-ha-search").value.trim().toLowerCase();
-    const matches = [...targets].filter(([key, target]) => !editReferences.has(key)
-      && [target.name, target.entity_id].filter(Boolean).join(" ").toLowerCase().includes(query));
-    choices.replaceChildren(...matches.slice(0, 8).map(([key, target]) => pickRow(
-      [target.name, target.entity_id].filter(Boolean).join(" · "), "Link", () => {
-        editReferences.set(key, { kind: target.kind, id: target.id, instance_id: candidate.instance_id });
-        renderReferencePicker();
-      },
-    )));
-    if (matches.length > 8) choices.append(node("p", "Search to narrow the results.", "muted"));
+    const ready = registry?.status === "ready";
+    const full = editReferences.size >= 100;
+    const status = byId("equipment-ha-unavailable");
+    byId("equipment-ha-search").disabled = !ready || full;
+    status.hidden = ready && !full;
+    status.textContent = ready ? "100 links. Remove one to add another."
+      : "The Home Assistant registry is unavailable. Saved links are kept.";
   }
+
+  const registryPicker = createSearchPicker(byId("equipment-ha-picker"), {
+    label: "Matching devices and entities",
+    search: query => homeAssistantOptions(query, editReferences),
+    onSelect: ({id, reference}) => {
+      editReferences.set(id, reference);
+      renderReferencePicker();
+    },
+  });
 
   async function openEditor(item = null) {
     editorRecord = item;
+    taskPicker.reset();
+    registryPicker.reset();
     editForm.reset();
     photoInput.disabled = false;
     byId("equipment-photo-label").textContent = item?.photo_sha256 ? "Replace photo" : "Photo";
@@ -785,6 +791,7 @@ export function setupEquipment({
     editTaskIds = new Set(item?.item_ids ?? []);
     editReferences = new Map((item?.home_assistant ?? []).map((reference) => [referenceKey(reference), reference]));
     tasks = new Map();
+    byId("equipment-task-search").disabled = true;
     registry = null;
     renderTaskPicker();
     renderReferencePicker();
@@ -794,6 +801,7 @@ export function setupEquipment({
       loadRegistry(),
     ]);
     if (!editor.open || editorRecord !== item) return;
+    byId("equipment-task-search").disabled = taskResult.status !== "fulfilled";
     if (taskResult.status === "fulfilled") tasks = new Map(taskResult.value.map((task) => [task.id, task]));
     if (registryResult.status === "fulfilled") registry = registryResult.value;
     renderTaskPicker();
@@ -883,8 +891,6 @@ export function setupEquipment({
   byId("edit-equipment").addEventListener("click", () => {
     if (record) void navigate(selection("unit", record.id, "edit"));
   });
-  byId("equipment-task-search").addEventListener("input", renderTaskPicker);
-  byId("equipment-ha-search").addEventListener("input", renderReferencePicker);
   for (const id of ["equipment-task-search", "equipment-ha-search"])
     byId(id).addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
   byId("add-equipment-spec").addEventListener("click", () => addSpec().focus());
@@ -896,11 +902,17 @@ export function setupEquipment({
   });
   const search = byId("equipment-search");
   search.addEventListener("input", renderCatalog);
-  byId("clear-equipment-filters").addEventListener("click", () => {
-    search.value = "";
+  function clearSecondaryFilters() {
     for (const field of catalogFilters) byId(`equipment-${field}-filter`).value = "";
     for (const id of ["equipment-retired", "equipment-archived"]) byId(id).checked = false;
     renderCatalog();
+  }
+  const filterToolbar = createFilterToolbar(byId("equipment-filters"), {
+    clear: byId("reset-equipment-filters"), onClear: clearSecondaryFilters,
+  });
+  byId("clear-equipment-filters").addEventListener("click", () => {
+    search.value = "";
+    clearSecondaryFilters();
     search.focus();
   });
   for (const field of catalogFilters)

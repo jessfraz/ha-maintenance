@@ -235,6 +235,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await expect(legacy.locator(".equipment-card-meta")).to_have_text("Storage")
             await verify_layout(page, tmp_path, "equipment-mobile")
 
+            await page.get_by_text("Filters", exact=True).click()
             manufacturer = page.get_by_role("combobox", name="Manufacturer", exact=True)
             location = page.get_by_role("combobox", name="Location", exact=True)
             category = page.get_by_role("combobox", name="Category", exact=True)
@@ -305,7 +306,7 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await page.reload()
             await connect(page, rust_backend)
             await expect(printer).to_be_visible()
-            await printer.get_by_role("button", name="Check paper tray").click()
+            await printer.get_by_role("link", name="Check paper tray").click()
             task = page.get_by_role("dialog", name="Check paper tray")
             await expect(task).to_be_visible()
             await task.get_by_role("link", name="Receipt Printer").click()
@@ -348,6 +349,8 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             ).to_have_count(0)
             await workshop.get_by_role("button", name="Close equipment details").click()
             await expect(card).to_be_focused()
+            if not await location.is_visible():
+                await page.get_by_text("Filters", exact=True).click()
             await location.select_option(label="Front Hall")
             await expect(
                 card.get_by_text("Location differs", exact=True)

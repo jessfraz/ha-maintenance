@@ -1,8 +1,8 @@
 "use strict";
 
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
-import { createAppNavigation, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
-import { setupEquipment } from "./equipment.js?v=__HA_APP_ASSET_ID__";
+import { createAppNavigation, createMetricGroup, createSearchPicker, createStatusFilterGroup, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { setupEquipment, referenceKey } from "./equipment.js?v=__HA_APP_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
 const base = new URL(document.baseURI);
@@ -30,6 +30,7 @@ let routeGeneration = 0;
 let metadataRowId = 0;
 let haRegistry = { status: "not_connected" };
 let haTargets = new Map();
+let sortedHaTargets;
 let haRegistryRequest = null;
 let haRegistryLoading = false;
 let haRegistryFailed = false;
@@ -190,12 +191,13 @@ function dueInfo(item) {
   if (days < 0)
     return {
       label: `${-days} day${days === -1 ? "" : "s"} overdue`,
-      tone: "warning",
+      tone: "danger",
       days,
     };
-  if (days === 0) return { label: "Due today", tone: "success", days };
-  if (days === 1) return { label: "Due tomorrow", tone: "success", days };
-  return { label: `Due in ${days} days`, tone: "success", days };
+  if (days === 0) return { label: "Due today", tone: "warning", days };
+  if (days === 1) return { label: "Due tomorrow", tone: "warning", days };
+  if (days <= 14) return { label: `Due in ${days} days`, tone: "warning", days };
+  return { label: "Scheduled", tone: "neutral", days };
 }
 
 function cadence(schedule) {
@@ -220,16 +222,43 @@ function itemPath(id) {
 
 const taskList = { view: "tasks" };
 const equipmentList = { view: "equipment" };
-const taskRoute = (id, editor) => ({ view: "tasks", id, editor });
+const taskViews = [
+  { id: "active", label: "Active", tone: "info" },
+  { id: "overdue", label: "Overdue", tone: "danger" },
+  { id: "due_soon", label: "Due in 14 days", tone: "warning" },
+  { id: "completed", label: "Completed", tone: "success" },
+  { id: "history", label: "With completion history", tone: "neutral" },
+  { id: "archived", label: "Archived", tone: "neutral" },
+];
+let queueFilter = "active";
+let queueQuery = "";
+const taskRoute = (id, editor) => ({ view: "tasks", filter: queueFilter, query: queueQuery, id, editor });
 const equipmentRoute = (kind, id, editor) => ({ view: "equipment", kind, id, editor });
 const navigationId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+function listScope(filter) {
+  return filter === "history" || filter === "archived" ? filter : "current";
+}
+
 function routeFor(path) {
-  const [view, kind, id, edit, ...tail] = path.replace(/^\/|\/$/g, "").split("/");
-  if (!view && kind === undefined) return taskList;
-  if (view === "tasks" && kind === "new" && id === undefined) return taskRoute(null, "new");
+  const segments = path.replace(/^\/|\/$/g, "").split("/");
+  let queue = taskList;
+  if (segments[0] === "tasks" && taskViews.some(({ id }) => id === segments[1])) {
+    const [, filter] = segments.splice(0, 2);
+    let query = "";
+    if (segments[0]?.startsWith("q=")) {
+      query = new URLSearchParams(decodeURIComponent(segments.shift())).get("q");
+      if (!query || query.length > 200) return null;
+    }
+    queue = { ...taskList, filter, query };
+    if (segments.length === 1 && segments[0] === "new") return { ...queue, editor: "new" };
+  }
+  const [view, kind, id, edit, ...tail] = segments;
+  if (!view && kind === undefined) return queue;
+  if (view === "tasks" && kind === "new" && id === undefined) return { ...queue, editor: "new" };
   if (view === "items" && navigationId.test(kind ?? "") && kind.length <= 80 && edit === undefined
-    && (id === undefined || id === "edit")) return taskRoute(kind, id);
+    && (id === undefined || id === "edit")) return { ...queue, id: kind, editor: id };
+  if (queue !== taskList) return null;
   if (view !== "equipment") return null;
   if (kind === undefined) return equipmentList;
   if (kind === "new" && id === undefined) return equipmentRoute(null, null, "new");
@@ -241,8 +270,14 @@ function routeFor(path) {
 
 function panelPath(route) {
   if (route.view === "tasks") {
-    if (route.id) return `/${itemPath(route.id)}${route.editor ? "/edit" : ""}`;
-    return route.editor ? "/tasks/new" : "/";
+    const filter = route.filter ?? "active";
+    const query = route.query ?? "";
+    // Keep a search containing slashes inside one valid App Kit path segment.
+    const search = query ? "/" + new URLSearchParams({ q: query }).toString().replaceAll("%", "%25") : "";
+    const list = filter === "active" && !search ? "" : `/tasks/${filter}${search}`;
+    if (route.id) return `${list}/${itemPath(route.id)}${route.editor ? "/edit" : ""}`;
+    if (route.editor) return `${list || "/tasks"}/new`;
+    return list || "/";
   }
   if (route.editor === "new") return "/equipment/new";
   return `/equipment${route.id ? `/${route.kind}/${encodeURIComponent(route.id)}` : ""}${route.editor ? "/edit" : ""}`;
@@ -260,7 +295,7 @@ const navigation = createAppNavigation({
   },
   writeLocal: (path) => {
     const route = routeFor(path);
-    if (route.view === "equipment" || (route.editor === "new" && !route.id))
+    if (route.view === "equipment" || path.startsWith("/tasks/"))
       return new URL(`#${path.slice(1)}`, base);
     return new URL(route.id ? itemPath(route.id) + (route.editor ? "#edit" : "") : "", base);
   },
@@ -276,7 +311,7 @@ const { url: routeUrl, go: navigate, backTo: returnTo } = navigation;
 function dismissalRoute(route) {
   if (route.view === "equipment")
     return route.editor === "edit" ? equipmentRoute("unit", route.id) : equipmentList;
-  return route.editor === "edit" ? taskRoute(route.id) : taskList;
+  return taskRoute(route.editor === "edit" ? route.id : undefined);
 }
 
 function dismissRoute() {
@@ -302,10 +337,6 @@ function safeLink(url, label) {
   }
 }
 
-function haReferenceKey(reference) {
-  return `${reference.instance_id}/${reference.kind}/${reference.id}`;
-}
-
 function haTarget(reference) {
   return reference.instance_id === haRegistry.instance_id
     ? haTargets.get(`${reference.kind}/${reference.id}`)
@@ -328,7 +359,7 @@ function haReferenceDescription(reference) {
   const target = haTarget(reference);
   if (!target) return `${reference.kind === "device" ? "Device" : "Entity"} not found`;
   return [target.kind === "device" ? "Device" : target.entity_id,
-    target.disabled ? "Disabled" : null].filter(Boolean).join(" · ");
+    target.area?.name, target.disabled ? "Disabled" : null].filter(Boolean).join(" · ");
 }
 
 function haReferenceLink(reference) {
@@ -383,7 +414,6 @@ function renderHomeAssistantEditor() {
   if (!byId("editor").open) return;
   const selectedList = byId("ha-selected");
   selectedList.replaceChildren();
-  const selectedKeys = new Set(editorReferences.map(haReferenceKey));
   for (const reference of editorReferences) {
     const row = element("li");
     const label = element("div", haReferenceName(reference));
@@ -393,58 +423,52 @@ function renderHomeAssistantEditor() {
     remove.setAttribute("aria-label", `Remove link to ${haReferenceName(reference)}`);
     remove.addEventListener("click", () => {
       editorReferences = editorReferences.filter((value) =>
-        haReferenceKey(value) !== haReferenceKey(reference));
+        referenceKey(value) !== referenceKey(reference));
       renderHomeAssistantEditor();
       byId("ha-search").focus();
     });
     row.append(label, remove);
     selectedList.append(row);
   }
-  const results = byId("ha-results");
-  results.replaceChildren();
   const status = byId("ha-search-status");
-  if (!haRegistryReady()) {
-    status.textContent = haRegistryLoading ? "Loading Home Assistant…"
-      : haRegistry.status === "unavailable" && haRegistry.reason === "limit_exceeded"
+  status.textContent = !haRegistryReady()
+    ? haRegistryLoading ? "Loading Home Assistant…"
+      : haRegistry.reason === "limit_exceeded"
         ? "The Home Assistant registry exceeds the supported size. Existing links are preserved."
-        : "Connect the Home Assistant integration to choose devices and entities. Existing links are preserved.";
-    return;
-  }
-  if (editorReferences.length >= 100) {
-    status.textContent = "100 links. Remove one to add another.";
-    return;
-  }
-  const query = byId("ha-search").value.trim().toLocaleLowerCase();
-  if (!query) { status.textContent = ""; return; }
-  const matches = haRegistry.targets.filter((target) =>
-    !selectedKeys.has(haReferenceKey({ ...target, instance_id: haRegistry.instance_id })) &&
-    [target.name, target.entity_id].some((value) => value?.toLocaleLowerCase().includes(query)),
-  ).sort((left, right) => left.name.localeCompare(right.name) ||
-    left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id));
-  status.textContent = matches.length > 20
-    ? `Showing 20 of ${matches.length} matches. Refine your search to see the rest.`
-    : matches.length ? "" : "No matching devices or entities.";
-  for (const target of matches.slice(0, 20)) {
-    const reference = { kind: target.kind, instance_id: haRegistry.instance_id, id: target.id };
-    const row = element("li");
-    const label = element("div", target.name);
-    label.title = target.id;
-    label.append(element("small", haReferenceDescription(reference)));
-    const add = element("button", "Link", "quiet small");
-    add.type = "button";
-    add.setAttribute("aria-label", `Link ${target.name}`);
-    add.addEventListener("click", () => {
-      if (editorReferences.length >= 100 || !haRegistryReady() || !haTarget(reference) ||
-        editorReferences.some((value) => haReferenceKey(value) === haReferenceKey(reference)))
-        return;
-      editorReferences.push(reference);
-      renderHomeAssistantEditor();
-      byId("ha-search").focus();
-    });
-    row.append(label, add);
-    results.append(row);
-  }
+        : "Connect the Home Assistant integration to choose devices and entities. Existing links are preserved."
+    : editorReferences.length >= 100 ? "100 links. Remove one to add another." : "";
+  byId("ha-search").disabled = !haRegistryReady() || editorReferences.length >= 100;
 }
+
+// Both editors search the same registry and present identical area and entity metadata.
+function homeAssistantOptions(query, selectedKeys) {
+  if (!haRegistryReady()) return [];
+  const needle = query.toLocaleLowerCase();
+  sortedHaTargets ??= [...haRegistry.targets].sort((a, b) => a.name.localeCompare(b.name)
+    || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+  const options = [];
+  for (const target of sortedHaTargets) {
+    const reference = { kind: target.kind, instance_id: haRegistry.instance_id, id: target.id };
+    const id = referenceKey(reference);
+    if (selectedKeys.has(id)) continue;
+    if (![target.name, target.entity_id, target.area?.name].some(value =>
+      value?.toLocaleLowerCase().includes(needle))) continue;
+    options.push({ id, label: target.name, description: haReferenceDescription(reference), reference });
+    if (options.length === 20) break;
+  }
+  return options;
+}
+
+const referencePicker = createSearchPicker(byId("ha-picker"), {
+  label: "Matching devices and entities",
+  search: query => homeAssistantOptions(query, new Set(editorReferences.map(referenceKey))),
+  onSelect: ({id, reference}) => {
+    if (!haRegistryReady() || !haTarget(reference) || editorReferences.length >= 100
+      || editorReferences.some(value => referenceKey(value) === id)) return;
+    editorReferences.push(reference);
+    renderHomeAssistantEditor();
+  },
+});
 
 function loadHomeAssistantRegistry() {
   if (!isOwner) return Promise.resolve(null);
@@ -452,6 +476,7 @@ function loadHomeAssistantRegistry() {
   haRegistryLoading = true;
   renderHomeAssistantEditor();
   haRegistryRequest = api("v1/home-assistant/registry").then((registry) => {
+    sortedHaTargets = undefined;
     haRegistry = registry;
     haTargets = new Map((registry.targets || []).map((target) =>
       [`${target.kind}/${target.id}`, target]));
@@ -474,41 +499,30 @@ function itemPlace(item) {
   return [...new Set([item.location, item.group].filter(Boolean))].join(" / ");
 }
 
-function renderSummary(summary) {
-  const root = byId("summary");
-  const focusedStat = document.activeElement?.dataset?.summary;
-  root.replaceChildren();
-  for (const [key, label, view] of [
-    ["active", "Active items", "active"],
-    ["overdue", "Overdue", "overdue"],
-    ["due_soon", "Due in 14 days", "due_soon"],
-    ["completed", "Completions recorded", "history"],
-  ]) {
-    const stat = element(
-      "button",
-      undefined,
-      `summary-stat summary-stat-${key}`,
-    );
-    stat.type = "button";
-    stat.dataset.summary = key;
-    stat.dataset.view = view;
-    stat.setAttribute("aria-pressed", String(byId("view").value === view));
-    stat.setAttribute("aria-label", `${summary[key]} ${label.toLowerCase()}`);
-    stat.addEventListener("click", guarded(() => selectView(view)));
-    stat.append(
-      element("strong", new Intl.NumberFormat().format(summary[key])),
-      element("span", label),
-    );
-    root.append(stat);
-    if (focusedStat === key) stat.focus({ preventScroll: true });
-  }
+function selectView(filter) {
+  notice("");
+  void navigate({ ...taskRoute(), filter });
+}
+const queueMetrics = createStatusFilterGroup(byId("summary"), {
+  label: "Task queue", presentation: "metrics", onSelect: selectView,
+});
+const otherViews = createStatusFilterGroup(byId("task-views"), {
+  label: "More task views", onSelect: selectView,
+});
+const completionMetric = createMetricGroup(byId("completion-metrics"));
+let latestSummary;
+
+function renderSummary() {
+  if (!latestSummary) return;
+  queueMetrics.update(taskViews.slice(0, 3).map(view => ({...view, count: latestSummary[view.id]})), queueFilter);
+  otherViews.update(taskViews.slice(3).map(view => ({...view, count: null})), queueFilter);
+  completionMetric.update([{ id: "events", label: "Completions recorded", value: latestSummary.completed }]);
 }
 
 function renderList() {
-  const query = byId("query").value.trim().toLocaleLowerCase();
-  const view = byId("view").value;
-  for (const stat of byId("summary").querySelectorAll("button"))
-    stat.setAttribute("aria-pressed", String(stat.dataset.view === view));
+  const query = queueQuery.trim().toLocaleLowerCase();
+  const view = queueFilter;
+  renderSummary();
   const visible = items
     .filter((item) => {
       const matches = [item.name, item.summary, item.location, item.group]
@@ -543,37 +557,38 @@ function renderList() {
         left.name.localeCompare(right.name) ||
         left.id.localeCompare(right.id);
     });
+  const focusedTask = document.activeElement?.dataset?.taskId;
   const root = byId("list");
   root.replaceChildren();
   byId("queue-title").textContent = {
-    active: "Queue",
+    active: "Task queue",
     overdue: "Overdue",
     due_soon: "Due in 14 days",
     completed: "Completed",
-    history: "Completion history",
+    history: "Tasks with completion history",
     archived: "Archived",
   }[view];
   byId("list-status").textContent =
-    `${visible.length} ${visible.length === 1 ? "item" : "items"}${query ? ` matching “${byId("query").value.trim()}”` : ""} · ${view === "history" ? "most recent completion first" : "earliest due first"}`;
+    `${visible.length} ${visible.length === 1 ? "task" : "tasks"}${query ? ` matching “${byId("query").value.trim()}”` : ""} · ${view === "history" ? "most recent completion first" : "earliest due first"}`;
   if (!visible.length) {
     const empty = element("div", undefined, "empty-state");
     const title = query
-      ? "No matching items"
+      ? "No matching tasks"
       : view === "overdue"
         ? "Nothing overdue"
         : view === "due_soon"
           ? "Nothing due in the next two weeks"
           : view === "archived"
-            ? "No archived items"
+            ? "No archived tasks"
             : view === "history"
               ? "No completions recorded"
-              : view === "completed" ? "No completed items" : "No items";
+              : view === "completed" ? "No completed tasks" : "No active tasks";
     const copy = query
       ? "Try a different task, item name, location, or group."
       : view === "active"
         ? isOwner
-          ? "Add an item to start the queue."
-          : "Items appear here when an owner adds them."
+          ? "Add a task to start the queue."
+          : "Tasks appear here when an owner adds them."
         : "Choose another view.";
     empty.append(element("h2", title), element("p", copy));
     root.append(empty);
@@ -591,35 +606,35 @@ function renderList() {
     .sort((left, right) => left.summary.localeCompare(right.summary));
   byId("standing-instructions").hidden = !instructions.length;
   byId("instruction-list").replaceChildren(...instructions.map(itemCard));
+  if (focusedTask) focusQueueItem(focusedTask);
 }
 
-async function selectView(view) {
-  notice("");
-  byId("view").value = view;
-  renderList();
-  await load();
+function focusQueueItem(id) {
+  const target = document.querySelector(`a[data-task-id="${CSS.escape(id)}"]`);
+  const disclosure = target?.closest("details");
+  if (disclosure) disclosure.open = true;
+  (target ?? byId("queue-title")).focus({ preventScroll: true });
+}
+
+function taskLink(label, id) {
+  return navigation.bindLink(element("a", label), () => taskRoute(id));
 }
 
 function itemCard(item) {
   const instruction = item.schedule.kind === "instruction";
-  const history = byId("view").value === "history";
+  const history = queueFilter === "history";
   const card = element(
     "article",
     undefined,
-    `item-card${item.archived ? " archived" : ""}${instruction ? " instruction-card" : ""}`,
+    `kit-record-row kit-status-row item-card${item.archived ? " archived" : ""}${instruction ? " instruction-card" : ""}`,
   );
-  const content = element("div");
+  const content = element("div", undefined, "kit-row-copy");
   const place = itemPlace(item);
-  if (place) content.append(element("p", place, "item-place"));
-  const link = element("a", item.summary);
-  link.href = routeUrl(taskRoute(item.id)).href;
-  link.addEventListener("click", (event) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return;
-    event.preventDefault();
-    void navigate(taskRoute(item.id));
-  });
-  content.append(link, element("div", item.name, "item-name"));
+  const link = taskLink(item.summary, item.id);
+  link.dataset.taskId = item.id;
+  content.append(link);
+  const metadata = [...new Set([item.name, place].filter(value => value && value !== item.summary))].join(" · ");
+  if (metadata) content.append(element("div", metadata, "item-name"));
   if (!instruction) content.append(
     element(
       "div",
@@ -640,10 +655,11 @@ function itemCard(item) {
   );
   if (instruction && item.description)
     content.append(element("p", item.description, "task-description"));
-  const due = element("div", undefined, "item-due");
+  const due = element("div", undefined, "kit-row-status item-due");
   const info = dueInfo(item);
   const badge = element("span", item.archived ? "Archived" : info.label, "kit-status-badge");
   badge.dataset.tone = item.archived ? "neutral" : info.tone;
+  card.dataset.tone = badge.dataset.tone;
   due.append(badge);
   if (item.occurrence.due) {
     const time = element("time", dateLabel(item.occurrence.due));
@@ -656,7 +672,7 @@ function itemCard(item) {
 
 async function load() {
   const generation = ++listGeneration;
-  const view = byId("view").value;
+  const view = queueFilter;
   const archiveFilters = view === "history" ? [false, true] : [view === "archived"];
   byId("refresh").disabled = true;
   byId("list").setAttribute("aria-busy", "true");
@@ -697,7 +713,7 @@ async function load() {
     }
     items = [...latest.values()];
     renderSystem(system);
-    renderSummary(summary);
+    latestSummary = summary;
     renderList();
     if (selected) renderDetail();
     void loadHomeAssistantRegistry();
@@ -851,7 +867,7 @@ function renderDetail() {
   byId("detail-location").textContent = itemPlace(item);
   const root = byId("detail-content");
   root.replaceChildren();
-  root.append(element("p", item.name, "detail-item-name"));
+  if (item.name !== item.summary) root.append(element("p", item.name, "detail-item-name"));
   if (item.description)
     root.append(element("p", item.description, "task-description"));
   if (instruction) {
@@ -861,19 +877,17 @@ function renderDetail() {
       "muted",
     ));
   } else {
-    const timing = element("div", undefined, "timing");
+    const timing = element("dl", undefined, "kit-detail-list");
     const due = element("div");
-    due.append(
-      element("span", item.archived ? "ARCHIVED" : "NEXT DUE"),
-      element("strong", item.archived ? "Schedule paused" : dueInfo(item).label),
-      element("p", item.occurrence.due
-        ? `${dateLabel(item.occurrence.due)} · ${item.timezone}` : item.timezone),
-    );
+    const date = element("dd", item.archived ? "Schedule paused" : dueInfo(item).label);
+    if (item.occurrence.due) {
+      const time = element("time", dateLabel(item.occurrence.due));
+      time.dateTime = item.occurrence.due;
+      date.append(" · ", time, ` · ${item.timezone}`);
+    }
+    due.append(element("dt", item.archived ? "Archived" : "Next due"), date);
     const interval = element("div");
-    interval.append(
-      element("span", "SCHEDULE"),
-      element("strong", cadence(item.schedule)),
-    );
+    interval.append(element("dt", "Schedule"), element("dd", cadence(item.schedule)));
     timing.append(due, interval);
     root.append(timing);
   }
@@ -889,7 +903,7 @@ function renderDetail() {
   }
   if (item.specs.length) {
     const specs = section("Specifications");
-    const list = element("dl", undefined, "specs");
+    const list = element("dl", undefined, "kit-detail-list");
     for (const spec of item.specs) {
       const row = element("div");
       row.append(element("dt", spec.label), element("dd", spec.value));
@@ -951,7 +965,7 @@ function renderDetail() {
       );
     }
   }
-  actions.append(action("Copy NFC link", () => copyItemLink(item)));
+  actions.append(action("Copy link", () => copyItemLink(item)));
   if (isOwner && (!instruction || canManageInstructions)) {
     const edit = action("Edit", () => void navigate(taskRoute(item.id, "edit")));
     edit.disabled = itemBusy(item) || itemPending(item);
@@ -983,7 +997,7 @@ async function copyItemLink(item) {
     throw new Error(
       "Open this item from the Home Assistant sidebar before copying its permanent NFC link.",
     );
-  const url = routeUrl(taskRoute(item.id));
+  const url = routeUrl({ ...taskList, id: item.id });
   try {
     await navigator.clipboard.writeText(url.href);
   } catch {
@@ -1442,15 +1456,16 @@ function addChecklistRow(step = { id: crypto.randomUUID(), summary: "" }) {
 function openEditor(item = null) {
   if (!isOwner) return;
   editing = item;
+  referencePicker.reset();
   editorReferences = [...(item?.home_assistant || [])];
   createRequest = null;
   editorIdTouched = Boolean(item);
   const form = byId("edit-form");
   form.reset();
   byId("edit-title").textContent = item
-    ? "Edit maintenance item"
-    : "Add maintenance item";
-  byId("save").textContent = item ? "Save changes" : "Add item";
+    ? "Edit task"
+    : "Add task";
+  byId("save").textContent = item ? "Save changes" : "Add task";
   byId("save").disabled = false;
   byId("edit-error").textContent = "";
   byId("reload-edit").hidden = true;
@@ -1694,6 +1709,18 @@ async function showRoute(route, opener, retry = false) {
   if (route.view !== "tasks" || !route.id || (selected && selected.id !== route.id)) closeDetail();
 
   try {
+    if (route.view === "tasks") {
+      const filter = route.filter ?? "active";
+      const query = route.query ?? "";
+      const reload = listScope(filter) !== listScope(queueFilter);
+      const changed = filter !== queueFilter || query !== queueQuery;
+      queueFilter = filter;
+      queueQuery = query;
+      byId("query").value = query;
+      if (reload) await load();
+      else if (changed) renderList();
+      if (!current()) return;
+    }
     if (route.view === "equipment" && !isOwner) {
       await navigate(taskList, { replace: true });
       notice("Equipment is available to administrators.", true);
@@ -1708,6 +1735,8 @@ async function showRoute(route, opener, retry = false) {
       return;
     }
     if (route.view === "equipment") return;
+    if (previous?.view === "tasks" && previous.id && !route.id && !route.editor)
+      focusQueueItem(previous.id);
     if (route.id && selected?.id !== route.id) await openDetail(route.id);
     if (!current() || !route.editor || byId("editor").open) return;
     if (!isOwner || (selected?.schedule.kind === "instruction" && !canManageInstructions)) {
@@ -1742,12 +1771,13 @@ async function connect() {
 
 const equipment = setupEquipment({
   api, request, errorMessage, safeLink,
-  openTask: (id) => navigate(taskRoute(id)),
+  taskLink,
   routeUrl, navigate, returnTo, dismissRoute,
   retryRoute: () => showRoute(activeRoute, undefined, true),
   renderTasks: renderList,
   homeAssistantLink: haReferenceLink,
   homeAssistantName: haReferenceName,
+  homeAssistantOptions,
   loadRegistry: loadHomeAssistantRegistry,
 });
 
@@ -1819,23 +1849,22 @@ byId("refresh").addEventListener(
     await load();
   }),
 );
-byId("query").addEventListener("input", renderList);
-byId("ha-search").addEventListener("input", renderHomeAssistantEditor);
+byId("query").addEventListener("input", () => {
+  void navigate({ ...taskRoute(), query: byId("query").value }, { replace: true });
+});
 byId("ha-search").addEventListener("keydown", (event) => {
   if (event.key === "Enter") event.preventDefault();
 });
 byId("ha-picker").addEventListener("toggle", () => {
   if (byId("ha-picker").open) {
-    void loadHomeAssistantRegistry();
-    byId("ha-search").focus();
+    const summary = byId("ha-picker").querySelector("summary");
+    const focusSearch = () => {
+      if (byId("ha-picker").open && document.activeElement === summary) byId("ha-search").focus();
+    };
+    if (haRegistryReady()) focusSearch();
+    else void loadHomeAssistantRegistry().then(focusSearch);
   }
 });
-byId("view").addEventListener(
-  "change",
-  guarded(async () => {
-    await selectView(byId("view").value);
-  }),
-);
 byId("home").addEventListener("click", (event) => {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
