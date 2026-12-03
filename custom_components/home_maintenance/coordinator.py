@@ -5,7 +5,7 @@ import json
 import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Literal, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -19,10 +19,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import instance_id
 from homeassistant.helpers.debounce import Debouncer
-from homeassistant.helpers.hassio import is_hassio
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from ._app_kit.backup import BackupReport, async_backup_report
 from .client import Actor, MaintenanceClient, ResponseTooLarge
 from .const import CONF_ADDON_SLUG, DOMAIN, SUMMARY_KEYS
 from .equipment_repairs import EquipmentRepairs
@@ -37,16 +37,6 @@ from .registry import (
 from .repairs import MaintenanceRepairs
 
 _LOGGER = logging.getLogger(__name__)
-_BACKUP_TIMEOUT_SECONDS = 10
-
-
-class BackupReport(TypedDict):
-    """Only backup coverage and date leave Home Assistant."""
-
-    status: Literal[
-        "complete", "app_only", "missing", "outdated", "unavailable", "standalone"
-    ]
-    last_backup: int | None
 
 
 class PresenceReport(TypedDict):
@@ -309,7 +299,9 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
             CONF_ADDON_SLUG
         ):
             return
-        backup = await self._async_backup_report()
+        backup = await async_backup_report(
+            self.hass, self._entry.data.get(CONF_ADDON_SLUG), self._entry.modified_at
+        )
         # Unloading may begin while Supervisor is reading its backup inventory.
         if self._entry.state is not ConfigEntryState.LOADED:
             return
@@ -335,36 +327,3 @@ class MaintenanceCoordinator(DataUpdateCoordinator[MaintenanceData]):
             )
         if response.status != 204:
             _LOGGER.debug("The backend could not accept its integration check-in")
-
-    async def _async_backup_report(self) -> BackupReport:
-        slug = self._entry.data.get(CONF_ADDON_SLUG)
-        if not slug:
-            return {"status": "standalone", "last_backup": None}
-        if not is_hassio(self.hass):
-            return {"status": "unavailable", "last_backup": None}
-        from aiohasupervisor import SupervisorError
-        from homeassistant.components.hassio import get_supervisor_client
-
-        try:
-            async with asyncio.timeout(_BACKUP_TIMEOUT_SECONDS):
-                info = await get_supervisor_client(self.hass).backups.info()
-        except SupervisorError, ClientError, TimeoutError, ValueError, LookupError:
-            return {"status": "unavailable", "last_backup": None}
-        backups = [backup for backup in info.backups if slug in backup.content.addons]
-        if not backups:
-            return {"status": "missing", "last_backup": None}
-        current = [
-            backup for backup in backups if backup.date >= self._entry.modified_at
-        ]
-        if not current:
-            return {
-                "status": "outdated",
-                "last_backup": int(max(backup.date for backup in backups).timestamp()),
-            }
-        backups = current
-        complete = [backup for backup in backups if backup.content.homeassistant]
-        latest = max(complete or backups, key=lambda backup: backup.date)
-        return {
-            "status": "complete" if complete else "app_only",
-            "last_backup": int(latest.date.timestamp()),
-        }
