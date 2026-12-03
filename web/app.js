@@ -1,8 +1,8 @@
 "use strict";
 
-import { shell } from "./shell.js";
+import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
 import { createAppNavigation, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
-import { setupEquipment } from "./equipment.js";
+import { setupEquipment } from "./equipment.js?v=__HA_APP_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
 const base = new URL(document.baseURI);
@@ -177,11 +177,11 @@ function itemPending(item) {
 
 function dueInfo(item) {
   if (item.schedule.kind === "instruction")
-    return { label: "Standing instruction", className: "undated", days: null };
+    return { label: "Standing instruction", tone: "neutral", days: null };
   const due = item.occurrence.due;
   if (item.status === "completed")
-    return { label: "Completed", className: "", days: null };
-  if (!due) return { label: "No due date", className: "undated", days: null };
+    return { label: "Completed", tone: "success", days: null };
+  if (!due) return { label: "No due date", tone: "neutral", days: null };
   const days = Math.round(
     (Date.parse(`${due}T12:00:00Z`) -
       Date.parse(`${today(item.timezone)}T12:00:00Z`)) /
@@ -190,12 +190,12 @@ function dueInfo(item) {
   if (days < 0)
     return {
       label: `${-days} day${days === -1 ? "" : "s"} overdue`,
-      className: "overdue",
+      tone: "warning",
       days,
     };
-  if (days === 0) return { label: "Due today", className: "", days };
-  if (days === 1) return { label: "Due tomorrow", className: "", days };
-  return { label: `Due in ${days} days`, className: "", days };
+  if (days === 0) return { label: "Due today", tone: "success", days };
+  if (days === 1) return { label: "Due tomorrow", tone: "success", days };
+  return { label: `Due in ${days} days`, tone: "success", days };
 }
 
 function cadence(schedule) {
@@ -642,13 +642,9 @@ function itemCard(item) {
     content.append(element("p", item.description, "task-description"));
   const due = element("div", undefined, "item-due");
   const info = dueInfo(item);
-  due.append(
-    element(
-      "span",
-      item.archived ? "Archived" : info.label,
-      `badge ${item.archived ? "archived" : info.className}`,
-    ),
-  );
+  const badge = element("span", item.archived ? "Archived" : info.label, "kit-status-badge");
+  badge.dataset.tone = item.archived ? "neutral" : info.tone;
+  due.append(badge);
   if (item.occurrence.due) {
     const time = element("time", dateLabel(item.occurrence.due));
     time.dateTime = item.occurrence.due;
