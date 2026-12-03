@@ -410,9 +410,9 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     await expect(search).to_have_value("filter")
     await expect(task).to_be_focused()
 
-    archived = page.get_by_role("button", name="Archived", exact=True)
-    await archived.click()
-    await expect(archived).to_have_attribute("aria-pressed", "true")
+    view = page.get_by_role("combobox", name="View", exact=True)
+    await view.select_option("archived")
+    await expect(view).to_have_value("archived")
     await expect(page).to_have_url(f"{rust_backend.origin}/#tasks/archived/q=filter")
     await page.go_back()
     await expect(task).to_be_visible()
@@ -421,6 +421,29 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     await page.reload()
     await connect(page, rust_backend)
     await expect(search).to_have_value("fixture / + %")
+
+
+async def test_phone_task_actions_stay_with_their_headings(
+    hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
+) -> None:
+    page = browser_page
+    await page.set_viewport_size({"width": 390, "height": 844})
+    await page.goto(rust_backend.origin)
+    await connect(page, rust_backend)
+    add = page.get_by_role("button", name="Add task", exact=True)
+    refresh = page.get_by_role("button", name="Refresh maintenance")
+    await expect(add).to_be_visible()
+    await expect(refresh).to_be_visible()
+    for title, action in (
+        (page.locator("#home"), add),
+        (page.locator("#queue-title"), refresh),
+    ):
+        heading = await title.bounding_box()
+        button = await action.bounding_box()
+        assert heading and button
+        assert heading["y"] < button["y"] + button["height"]
+        assert button["y"] < heading["y"] + heading["height"]
+        assert button["x"] >= heading["x"] + heading["width"]
 
 
 async def test_recurring_completions_count_events_but_history_lists_tasks_once(
@@ -450,10 +473,11 @@ async def test_recurring_completions_count_events_but_history_lists_tasks_once(
     await expect(page.locator("#completion-metrics .kit-metric-value")).to_have_text(
         "2"
     )
-    await page.get_by_role("button", name="With completion history").click()
+    view = page.get_by_role("combobox", name="View", exact=True)
+    await view.select_option("history")
     await expect(task).to_be_visible()
     await expect(page.locator("#list-status")).to_have_text(
         "1 task · most recent completion first"
     )
-    await page.get_by_role("button", name="Completed", exact=True).click()
+    await view.select_option("completed")
     await expect(task).to_have_count(0)

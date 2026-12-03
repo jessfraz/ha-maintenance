@@ -506,16 +506,16 @@ function selectView(filter) {
 const queueMetrics = createStatusFilterGroup(byId("summary"), {
   label: "Task queue", presentation: "metrics", onSelect: selectView,
 });
-const otherViews = createStatusFilterGroup(byId("task-views"), {
-  label: "More task views", onSelect: selectView,
-});
+const taskView = byId("task-view");
+for (const { id, label } of taskViews) taskView.add(new Option(label, id));
+taskView.addEventListener("change", () => selectView(taskView.value));
 const completionMetric = createMetricGroup(byId("completion-metrics"));
 let latestSummary;
 
 function renderSummary() {
   if (!latestSummary) return;
   queueMetrics.update(taskViews.slice(0, 3).map(view => ({...view, count: latestSummary[view.id]})), queueFilter);
-  otherViews.update(taskViews.slice(3).map(view => ({...view, count: null})), queueFilter);
+  taskView.value = queueFilter;
   completionMetric.update([{ id: "events", label: "Completions recorded", value: latestSummary.completed }]);
 }
 

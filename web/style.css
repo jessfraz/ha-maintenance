@@ -631,7 +631,19 @@ dialog .dialog-heading h2 {
   }
 }
 
+.queue-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
 .queue-heading h2 { margin: 0; font-size: 24px; }
+.task-view { margin: 0; }
+@media (max-width: 560px) {
+  .task-view { display: flex; align-items: center; gap: var(--space-3); }
+  .task-view select { flex: 1; min-width: 0; }
+}
 #detail .dialog-heading { align-items: flex-start; }
 #detail .dialog-heading > div { min-width: 0; }
 #detail-location:empty { display: none; }

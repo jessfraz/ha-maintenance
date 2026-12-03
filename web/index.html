@@ -20,7 +20,6 @@
             <path fill="none" d="M184 146v38l25 16"/>
           </g>
         </svg></span>
-      <button id="refresh" type="button" class="quiet" aria-label="Refresh maintenance" hidden>Refresh</button>
       <button id="add" type="button" hidden>Add task</button>
       <button id="add-equipment" type="button" hidden>Add equipment</button>
     </header>
@@ -45,12 +44,14 @@
       <nav id="maintenance-views" hidden></nav>
       <section id="dashboard" hidden aria-label="Maintenance dashboard">
         <h1 class="sr-only">Maintenance</h1>
-        <h2 id="queue-title" tabindex="-1">Task queue</h2>
+        <div class="queue-heading">
+          <h2 id="queue-title" tabindex="-1">Task queue</h2>
+          <button id="refresh" type="button" class="quiet" aria-label="Refresh maintenance">Refresh</button>
+        </div>
         <div class="queue-overview">
           <div id="summary"></div>
           <div id="completion-metrics" aria-label="Completion activity"></div>
         </div>
-        <div id="task-views"></div>
         <div class="toolbar">
           <label class="search" for="query"
             ><span class="sr-only">Search maintenance items</span>
@@ -61,6 +62,9 @@
               autocomplete="off"
             ></label
           >
+          <label class="task-view" for="task-view">View
+            <select id="task-view"></select>
+          </label>
         </div>
         <p id="list-status" class="muted" role="status"></p>
         <div id="list" class="items" aria-busy="false"></div>
