@@ -1,7 +1,7 @@
 "use strict";
 
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
-import { createAppNavigation, createMetricGroup, createSearchPicker, createStatusFilterGroup, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createAppNavigation, createMetricGroup, createSearchPicker, createStatusBadge, createStatusFilterGroup, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 import { setupEquipment, referenceKey } from "./equipment.js?v=__HA_APP_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
@@ -657,10 +657,9 @@ function itemCard(item) {
     content.append(element("p", item.description, "task-description"));
   const due = element("div", undefined, "kit-row-status item-due");
   const info = dueInfo(item);
-  const badge = element("span", item.archived ? "Archived" : info.label, "kit-status-badge");
-  badge.dataset.tone = item.archived ? "neutral" : info.tone;
-  card.dataset.tone = badge.dataset.tone;
-  due.append(badge);
+  const tone = item.archived ? "neutral" : info.tone;
+  card.dataset.tone = tone;
+  due.append(createStatusBadge(item.archived ? "Archived" : info.label, tone));
   if (item.occurrence.due) {
     const time = element("time", dateLabel(item.occurrence.due));
     time.dateTime = item.occurrence.due;
