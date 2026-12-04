@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.8
+
+- Keep the task summary compact and make completion the first action. Copy and
+  archive stay available in the secondary actions menu.
+
 ## 0.13.7
 
 - Use the shared status badges for maintenance tasks and equipment warnings.
