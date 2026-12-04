@@ -661,7 +661,8 @@ function itemCard(item) {
   card.dataset.tone = tone;
   due.append(createStatusBadge(item.archived ? "Archived" : info.label, tone));
   if (item.occurrence.due) {
-    const time = element("time", dateLabel(item.occurrence.due));
+    const date = dateLabel(item.occurrence.due);
+    const time = element("time", history || item.status === "completed" ? `Due ${date}` : date);
     time.dateTime = item.occurrence.due;
     due.append(time);
   }

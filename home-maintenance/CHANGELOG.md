@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.9
+
+- Label the due date beside each completion so the scheduled date and the
+  recorded completion are clear. Update the shared controls for narrow screens.
+
 ## 0.13.8
 
 - Keep the task summary compact and make completion the first action. Copy and

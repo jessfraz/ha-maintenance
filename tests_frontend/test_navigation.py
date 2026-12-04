@@ -498,6 +498,7 @@ async def test_recurring_completions_count_events_but_history_lists_tasks_once(
     view = page.get_by_role("combobox", name="View", exact=True)
     await view.select_option("history")
     await expect(task).to_be_visible()
+    await expect(page.locator("#list time")).to_contain_text("Due ")
     await expect(page.locator("#list-status")).to_have_text(
         "1 task · most recent completion first"
     )
