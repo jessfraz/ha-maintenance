@@ -423,6 +423,28 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     await expect(search).to_have_value("fixture / + %")
 
 
+async def test_secondary_task_actions_open_on_demand(
+    hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
+) -> None:
+    await seed(hass, rust_backend)
+    await browser_page.goto(f"{rust_backend.origin}/items/{TASK}")
+    await connect(browser_page, rust_backend)
+    detail = browser_page.get_by_role("dialog", name="Clean the filter")
+    await expect(detail.get_by_role("button", name="Edit", exact=True)).to_be_visible()
+    copy = detail.get_by_role("button", name="Copy link")
+    archive = detail.get_by_role("button", name="Archive", exact=True)
+    await expect(copy).to_be_hidden()
+    await expect(archive).to_be_hidden()
+    more = detail.get_by_text("More actions", exact=True)
+    await more.focus()
+    await more.press("Enter")
+    await expect(copy).to_be_visible()
+    await expect(archive).to_be_visible()
+    await more.press("Enter")
+    await expect(archive).to_be_hidden()
+    await expect(more).to_be_focused()
+
+
 async def test_phone_task_actions_stay_with_their_headings(
     hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
 ) -> None:

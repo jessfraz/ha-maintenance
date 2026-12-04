@@ -933,6 +933,11 @@ function renderDetail() {
   }
   const actions = byId("actions");
   actions.replaceChildren();
+  const more = byId("more-task-actions");
+  const secondary = byId("secondary-task-actions");
+  secondary.replaceChildren();
+  const canManage = isOwner && (!instruction || canManageInstructions);
+  more.hidden = !canManage;
   if (
     !instruction &&
     !item.archived &&
@@ -964,18 +969,19 @@ function renderDetail() {
       );
     }
   }
-  actions.append(action("Copy link", () => copyItemLink(item)));
-  if (isOwner && (!instruction || canManageInstructions)) {
+  const copy = action("Copy link", () => copyItemLink(item));
+  if (canManage) {
+    secondary.append(copy);
     const edit = action("Edit", () => void navigate(taskRoute(item.id, "edit")));
     edit.disabled = itemBusy(item) || itemPending(item);
     actions.append(edit);
     const archive = action(
       item.archived ? "Restore item" : instruction ? "Remove instruction" : "Archive",
       () => archiveItem(item),
-      "quiet archive-action",
+      "quiet",
     );
     archive.disabled = itemBusy(item) || itemPending(item);
-    actions.append(archive);
+    secondary.append(archive);
     if (item.archived) {
       const remove = action(
         deletionRequests.has(item.id)
@@ -986,8 +992,10 @@ function renderDetail() {
       );
       remove.disabled = itemBusy(item) || completionRequests.has(item.id) ||
         checklistRequests.has(item.id);
-      actions.append(remove);
+      secondary.append(remove);
     }
+  } else {
+    actions.append(copy);
   }
 }
 
@@ -1015,6 +1023,7 @@ async function openDetail(id) {
   byId("detail-status").textContent = "";
   const item = await api(`v1/items/${encodeURIComponent(id)}`);
   if (generation !== detailGeneration) return;
+  if (selected?.id !== item.id) byId("more-task-actions").open = false;
   selected = item;
   eventsPage = null;
   byId("events").replaceChildren();
