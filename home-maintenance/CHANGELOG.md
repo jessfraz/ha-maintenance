@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.7
+
+- Use the shared status badges for maintenance tasks and equipment warnings.
+
 ## 0.13.0
 
 - Browse equipment by manufacturer, category, and location. Open an assembly
