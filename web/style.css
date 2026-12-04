@@ -74,9 +74,7 @@ h3 {
 }
 [role="alert"]:empty { display: none; }
 [role="alert"] {
-  color: var(--warning);
-}
-[role="alert"] {
+  color: var(--kit-danger-ink);
   font-size: 14px;
   line-height: 1.6;
 }
@@ -738,22 +736,17 @@ a.equipment-card {
   font-weight: 400;
   margin-top: 4px;
 }
-.equipment-location-issue,
-.equipment-location-note {
-  background: var(--kit-warning-fill);
-  color: var(--kit-warning-ink);
-}
 .equipment-location-issue {
-  border-radius: 6px;
   font-size: 12px;
   justify-self: start;
-  padding: 3px 6px;
 }
 .equipment-card .equipment-location-issue {
   align-self: start;
   margin: 8px 12px 0;
 }
 .equipment-location-note {
+  background: var(--kit-warning-fill);
+  color: var(--kit-warning-ink);
   border: 1px solid var(--kit-warning-line);
   border-radius: 8px;
   font-size: 14px;

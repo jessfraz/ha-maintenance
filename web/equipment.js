@@ -1,4 +1,4 @@
-import { createFilterToolbar, createImageLoader, createSearchPicker, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createFilterToolbar, createImageLoader, createSearchPicker, createStatusBadge, dismissOnBackdrop, isPlainNavigationClick, mountNavigation } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
 const equipmentPath = (id) => `v1/equipment/${encodeURIComponent(id)}`;
@@ -12,6 +12,12 @@ function node(tag, text, className) {
   if (text !== undefined) result.textContent = text;
   if (className) result.className = className;
   return result;
+}
+
+function locationWarning() {
+  const badge = createStatusBadge("Location differs", "warning");
+  badge.classList.add("equipment-location-issue");
+  return badge;
 }
 
 function button(label, click, className = "quiet") {
@@ -177,7 +183,6 @@ export function setupEquipment({
   const editForm = byId("equipment-edit-form");
   const photoInput = byId("equipment-photo");
   const removePhoto = byId("equipment-photo-remove");
-  const locationIssueText = "Location differs";
 
   function ownLocation(item) {
     const areas = new Map();
@@ -435,7 +440,7 @@ export function setupEquipment({
         || previous.issue !== issue || previous.photo !== photo) {
         const content = [photo, node("span", name, "equipment-card-name")];
         if (meta) content.push(node("span", meta, "equipment-card-meta"));
-        if (issue) content.push(node("span", locationIssueText, "equipment-location-issue"));
+        if (issue) content.push(locationWarning());
         link.replaceChildren(...content);
       }
       nextCards.set(key, { link, photo, sha, name, meta, issue });
@@ -592,7 +597,7 @@ export function setupEquipment({
       const meta = unitMetadata(unit, includeModel);
       if (meta) link.setAttribute("aria-label", metadata("", unit.name, meta));
       if (meta) row.append(node("small", meta));
-      if (equipmentLocation(unit).differs) row.append(node("span", locationIssueText, "equipment-location-issue"));
+      if (equipmentLocation(unit).differs) row.append(locationWarning());
       list.append(row);
     }
     group.append(list);
