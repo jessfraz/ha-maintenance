@@ -48,7 +48,7 @@
           <h2 id="queue-title" tabindex="-1">Task queue</h2>
           <button id="refresh" type="button" class="quiet" aria-label="Refresh maintenance">Refresh</button>
         </div>
-        <div class="queue-overview">
+        <div class="queue-overview kit-summary-panel">
           <div id="summary"></div>
           <div id="completion-metrics" aria-label="Completion activity"></div>
         </div>
@@ -132,7 +132,13 @@
       <div id="detail-body" class="dialog-body">
         <div id="detail-content"></div>
         <section id="detail-equipment" class="equipment-section" hidden></section>
-        <div id="actions" class="actions"></div>
+        <div class="actions task-actions">
+          <div id="actions"></div>
+          <details id="more-task-actions" class="kit-disclosure">
+            <summary>More actions</summary>
+            <div id="secondary-task-actions"></div>
+          </details>
+        </div>
         <p id="detail-status" class="muted" role="status" aria-live="polite"></p>
         <p id="detail-error" role="alert"></p>
         <section class="history" aria-labelledby="history-title">

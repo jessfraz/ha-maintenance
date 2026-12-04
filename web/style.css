@@ -91,11 +91,11 @@ h3 {
 .queue-overview {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
-  gap: var(--space-2);
   margin-bottom: var(--space-3);
 }
 .queue-overview > #summary {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: inherit;
 }
 .queue-overview > #completion-metrics {
   grid-template-columns: minmax(0, 1fr);
@@ -423,8 +423,20 @@ dialog .dialog-heading h2 {
   gap: 10px;
   margin: 26px 0 0;
 }
-.actions .archive-action {
-  margin-left: auto;
+.task-actions {
+  align-items: start;
+}
+#actions { display: contents; }
+#more-task-actions > summary { color: var(--muted); }
+#secondary-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+#refresh:not(:hover, :focus-visible) {
+  color: var(--muted);
+  border-color: transparent;
+  background: transparent;
 }
 .actions .delete-action {
   color: var(--kit-danger-ink);
@@ -605,9 +617,6 @@ dialog .dialog-heading h2 {
   }
   .installation-heading button {
     margin: 0 0 12px;
-  }
-  .actions .archive-action {
-    margin-left: 0;
   }
 }
 @media (max-width: 560px) {

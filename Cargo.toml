@@ -1,6 +1,6 @@
 [package]
 name = "home-maintenance"
-version = "0.13.7"
+version = "0.13.8"
 edition = "2024"
 license = "MIT"
 description = "Local maintenance schedules and history for Home Assistant"
@@ -8,8 +8,8 @@ repository = "https://github.com/jessfraz/ha-maintenance"
 default-run = "home-maintenance"
 
 [dependencies]
-ha-app-kit-runtime = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.19", features = ["installation"] }
-ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.19" }
+ha-app-kit-runtime = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20", features = ["installation"] }
+ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20" }
 anyhow = "1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 # Keep the existing IANA 2025b calendar rules; update data as a separate behavior change.
@@ -34,9 +34,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "syn
 uuid = { version = "1", features = ["serde", "v7"] }
 
 [build-dependencies]
-ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.19" }
+ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20" }
 
 [dev-dependencies]
-ha-app-kit-ha = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.19" }
+ha-app-kit-ha = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.20" }
 expectorate = "1"
 tempfile = "3"
