@@ -88,21 +88,9 @@ h3 {
 #login button {
   margin-top: 18px;
 }
-.queue-overview {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
-  margin-bottom: var(--space-3);
-}
-.queue-overview > #summary {
+.queue-filters.kit-counted-metrics {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: inherit;
-}
-.queue-overview > #completion-metrics {
-  grid-template-columns: minmax(0, 1fr);
-}
-@media (max-width: 640px) {
-  .queue-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .queue-overview > #summary, .queue-overview > #completion-metrics { display: contents; }
+  margin-bottom: var(--space-2);
 }
 .dialog-heading,
 .section-heading,
