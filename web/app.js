@@ -596,8 +596,9 @@ function renderList() {
     empty.append(element("h2", title), element("p", copy));
     root.append(empty);
   }
+  const nextTask = visible.find(item => item.status === "needs_action" && !item.archived && item.occurrence.due);
   for (const item of visible) {
-    root.append(itemCard(item));
+    root.append(itemCard(item, item === nextTask && view !== "history"));
   }
   const instructions = items
     .filter((item) =>
@@ -608,7 +609,7 @@ function renderList() {
     )
     .sort((left, right) => left.summary.localeCompare(right.summary));
   byId("standing-instructions").hidden = !instructions.length;
-  byId("instruction-list").replaceChildren(...instructions.map(itemCard));
+  byId("instruction-list").replaceChildren(...instructions.map(item => itemCard(item)));
   if (focusedTask) focusQueueItem(focusedTask);
 }
 
@@ -623,7 +624,7 @@ function taskLink(label, id) {
   return navigation.bindLink(element("a", label), () => taskRoute(id));
 }
 
-function itemCard(item) {
+function itemCard(item, lead = false) {
   const instruction = item.schedule.kind === "instruction";
   const history = queueFilter === "history";
   const card = element(
@@ -631,9 +632,11 @@ function itemCard(item) {
     undefined,
     `kit-record-row kit-status-row item-card${item.archived ? " archived" : ""}${instruction ? " instruction-card" : ""}`,
   );
+  if (!instruction) card.classList.add(lead ? "kit-lead" : "kit-ledger-row");
   const content = element("div", undefined, "kit-row-copy");
   const place = itemPlace(item);
   const link = taskLink(item.summary, item.id);
+  if (lead) link.classList.add("kit-lead-title");
   link.dataset.taskId = item.id;
   content.append(link);
   const metadata = [...new Set([item.name, place].filter(value => value && value !== item.summary))].join(" · ");

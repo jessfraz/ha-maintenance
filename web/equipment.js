@@ -431,17 +431,18 @@ export function setupEquipment({
         : [unitMetadata(item), match].filter(Boolean).join(" · ");
       const issue = (units ?? [item]).some((unit) => differingLocations.has(unit.id));
       const previous = renderedCards.get(key);
-      const link = previous?.link ?? equipmentLink("", selection(kind, item.id), "equipment-card");
+      const link = previous?.link ?? equipmentLink("", selection(kind, item.id), "equipment-card kit-ledger-row");
       const name = item.name;
       const sha = item.photo_sha256 ?? null;
       const photo = previous && previous.sha === sha ? previous.photo
         : photoFrame(sha, units ? productPath(item.id) : equipmentPath(item.id), gridPhotos, "");
       if (!previous || previous.name !== name || previous.meta !== meta
         || previous.issue !== issue || previous.photo !== photo) {
-        const content = [photo, node("span", name, "equipment-card-name")];
-        if (meta) content.push(node("span", meta, "equipment-card-meta"));
-        if (issue) content.push(locationWarning());
-        link.replaceChildren(...content);
+        const copy = node("span", undefined, "equipment-card-copy");
+        copy.append(node("span", name, "equipment-card-name"));
+        if (meta) copy.append(node("span", meta, "equipment-card-meta"));
+        if (issue) copy.append(locationWarning());
+        link.replaceChildren(photo, copy);
       }
       nextCards.set(key, { link, photo, sha, name, meta, issue });
     }

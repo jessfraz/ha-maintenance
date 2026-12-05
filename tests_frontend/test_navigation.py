@@ -399,6 +399,9 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     filtered = f"{rust_backend.origin}/#tasks/active/q=filter"
     await expect(page).to_have_url(filtered)
     task = page.get_by_role("link", name="Clean the filter")
+    lead = page.locator("#list .kit-lead")
+    await expect(lead).to_have_count(1)
+    await expect(lead.get_by_role("link", name="Clean the filter")).to_be_visible()
     await task.click()
     await expect(page).to_have_url(f"{filtered}/items/{TASK}")
     await page.reload()
@@ -414,6 +417,7 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     await view.select_option("archived")
     await expect(view).to_have_value("archived")
     await expect(page).to_have_url(f"{rust_backend.origin}/#tasks/archived/q=filter")
+    await expect(lead).to_have_count(0)
     await page.go_back()
     await expect(task).to_be_visible()
     await expect(page).to_have_url(filtered)
