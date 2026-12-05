@@ -911,13 +911,13 @@ dependencies = [
 
 [[package]]
 name = "ha-app-kit-ha"
-version = "0.1.23"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.23#920867729099506929e1ab64970bf3c511ee4d1b"
+version = "0.1.24"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.24#db4af657a9fca661f4dadcfbfea9403ce6cabef5"
 
 [[package]]
 name = "ha-app-kit-runtime"
-version = "0.1.23"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.23#920867729099506929e1ab64970bf3c511ee4d1b"
+version = "0.1.24"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.24#db4af657a9fca661f4dadcfbfea9403ce6cabef5"
 dependencies = [
  "reqwest",
  "schemars",
@@ -928,8 +928,8 @@ dependencies = [
 
 [[package]]
 name = "ha-app-ui"
-version = "0.1.23"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.23#920867729099506929e1ab64970bf3c511ee4d1b"
+version = "0.1.24"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.24#db4af657a9fca661f4dadcfbfea9403ce6cabef5"
 
 [[package]]
 name = "hashbrown"
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "home-maintenance"
-version = "0.13.10"
+version = "0.13.11"
 dependencies = [
  "anyhow",
  "clap",

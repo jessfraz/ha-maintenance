@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.11
+
+- Keep the earliest actionable task in its sorted place and show grouped
+  equipment in compact rows with its photo and identity.
+
 ## 0.13.10
 
 - Keep task filters together and show completions as a separate activity count.

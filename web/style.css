@@ -136,10 +136,11 @@ h3 {
   padding: 18px 20px;
   align-items: center;
 }
-.item-card a {
+.item-card a:not(.kit-lead-title) {
   display: block;
   font-weight: 600;
-  font-size: 16px;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
   letter-spacing: -0.2px;
   text-decoration: none;
   line-height: 1.4;
@@ -149,6 +150,10 @@ h3 {
 @media (hover: hover) and (pointer: fine) {
   .item-card a:hover { text-decoration: underline; }
 }
+.item-card .kit-lead-title { display: block; text-decoration: none; overflow-wrap: anywhere; }
+.items.kit-ledger { gap: 0; }
+.items .kit-ledger-row { border-block-start: 0; border-inline-end: 0; border-radius: 0; background: transparent; padding-block: var(--space-3); }
+.items .kit-lead { margin-block-end: var(--space-2); }
 .item-meta {
   color: var(--muted);
   font-size: 12px;
@@ -681,25 +686,21 @@ dialog .dialog-heading h2 {
 }
 .equipment-grid {
   display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  column-gap: var(--space-5);
 }
 a.equipment-card {
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start;
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: center;
   min-width: 0;
-  overflow: hidden;
-  padding: 0 0 12px;
+  padding-block: var(--space-2);
   text-align: start;
   text-decoration: none;
-  font-weight: 550;
-  line-height: 1.3;
-  white-space: normal;
+  line-height: 1.35;
 }
+.equipment-card .equipment-photo-frame { border-radius: var(--control-radius); aspect-ratio: 1; }
 .equipment-photo-frame {
   align-items: center;
   aspect-ratio: 4 / 3;
@@ -721,11 +722,9 @@ a.equipment-card {
 .equipment-card-meta {
   display: block;
   overflow-wrap: anywhere;
-  padding-inline: 12px;
 }
 .equipment-card-name {
-  font-weight: 650;
-  margin-top: 10px;
+  font: 600 1.1rem/1.3 var(--font-display);
 }
 .equipment-card-meta {
   color: var(--muted);
@@ -739,7 +738,7 @@ a.equipment-card {
 }
 .equipment-card .equipment-location-issue {
   align-self: start;
-  margin: 8px 12px 0;
+  margin: var(--space-1) 0 0;
 }
 .equipment-location-note {
   background: var(--kit-warning-fill);
@@ -920,9 +919,6 @@ a.equipment-card {
   }
 }
 @media (max-width: 560px) {
-  .equipment-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .equipment-editor-row,
   .equipment-resource-editor {
     grid-template-columns: minmax(0, 1fr);
