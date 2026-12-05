@@ -1,5 +1,5 @@
 name: Maintenance
-version: "0.13.10"
+version: "0.13.11"
 slug: home_maintenance
 description: Local maintenance schedules, completion history, and Home Assistant tasks
 url: https://github.com/jessfraz/ha-maintenance
