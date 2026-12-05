@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.10
+
+- Keep task filters together and show completions as a separate activity count.
+  Use a singular label for one completion.
+
 ## 0.13.9
 
 - Label the due date beside each completion so the scheduled date and the

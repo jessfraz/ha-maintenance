@@ -516,7 +516,10 @@ function renderSummary() {
   if (!latestSummary) return;
   queueMetrics.update(taskViews.slice(0, 3).map(view => ({...view, count: latestSummary[view.id]})), queueFilter);
   taskView.value = queueFilter;
-  completionMetric.update([{ id: "events", label: "Completions recorded", value: latestSummary.completed }]);
+  const completed = latestSummary.completed;
+  completionMetric.update([{
+    id: "events", label: completed === 1 ? "Completion recorded" : "Completions recorded", value: completed,
+  }]);
 }
 
 function renderList() {
