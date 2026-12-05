@@ -490,6 +490,12 @@ async def test_recurring_completions_count_events_but_history_lists_tasks_once(
     for count in (1, 2):
         await dialog.get_by_role("button", name="Mark maintenance done").click()
         await expect(dialog.locator("#events > li time")).to_have_count(count)
+        if count == 1:
+            await dialog.get_by_role("button", name="Close item").click()
+            await expect(
+                page.get_by_text("Completion recorded", exact=True)
+            ).to_be_visible()
+            await task.click()
     await dialog.get_by_role("button", name="Close item").click()
     await expect(page.get_by_text("Completions recorded")).to_be_visible()
     count = page.locator("#completion-metrics .kit-metric-value")
