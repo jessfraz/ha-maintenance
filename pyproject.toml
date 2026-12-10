@@ -15,7 +15,7 @@ dev = [
   "pytest-homeassistant==2026.11.3",
   "aiohasupervisor==0.11.0",
   "ruff==0.17.6",
-  "ty==0.0.114",
+  "ty==1.2.0",
 ]
 
 [tool.pytest.ini_options]
