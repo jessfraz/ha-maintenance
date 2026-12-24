@@ -18,28 +18,13 @@ from homeassistant.exceptions import (
     ServiceValidationError,
     Unauthorized,
 )
+from homeassistant.util.json import JsonObjectType
 
 from .client import Actor, BackendResponse, ResponseTooLarge
 from .const import DOMAIN
 from .coordinator import MaintenanceCoordinator
 from .http import loaded_coordinator
 from .models import ITEM_ID, MaintenanceItem, ScheduleKind
-
-
-class CompletionResult(TypedDict):
-    """The backend-owned occurrence returned to an HA script."""
-
-    id: str
-    revision: int
-    occurrence_id: str
-    due: str | None
-
-
-class ChecklistStepResult(CompletionResult):
-    """The updated step on the same parent occurrence."""
-
-    step_id: str
-    completed: bool
 
 
 class CompletionRequest(TypedDict):
@@ -227,7 +212,7 @@ def async_register_services(hass: HomeAssistant) -> None:
                 idempotency_key=call.data.get("idempotency_key"),
             )
         if call.return_response:
-            result: CompletionResult = {
+            result: JsonObjectType = {
                 "id": item.id,
                 "revision": item.revision,
                 "occurrence_id": str(item.occurrence_id),
@@ -241,13 +226,9 @@ def async_register_services(hass: HomeAssistant) -> None:
                     raise HomeAssistantError(
                         "The backend omitted the updated checklist step"
                     )
-                step_result = ChecklistStepResult(
-                    **result,
-                    step_id=str(step.id),
-                    completed=step.completion is not None,
-                )
-                return {**step_result}
-            return {**result}
+                result["step_id"] = str(step.id)
+                result["completed"] = step.completion is not None
+            return result
         return None
 
     hass.services.async_register(
