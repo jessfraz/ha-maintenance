@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.12
+
+- Keep task search and the view picker together. Fit the first task below the
+  filters even in a short Home Assistant window.
+
 ## 0.13.11
 
 - Keep the earliest actionable task in its sorted place and show grouped
