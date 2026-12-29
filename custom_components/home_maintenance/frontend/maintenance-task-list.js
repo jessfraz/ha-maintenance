@@ -74,10 +74,9 @@
     ha-card { overflow: hidden; }
     .heading { display: flex; align-items: center; justify-content: space-between;
       gap: 16px; padding: 20px 20px 12px; }
-    h2 { margin: 0; font-size: 20px; font-weight: 500; color: var(--primary-text-color); }
-    button { font: inherit; color: var(--primary-text-color); background: transparent;
-      border: 1px solid var(--divider-color); border-radius: 6px; cursor: pointer;
-      padding: 7px 10px; flex-shrink: 0; }
+    h2 { margin: 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; color: var(--primary-text-color); }
+    button { font: inherit; color: var(--primary-color); background: transparent;
+      border: 0; min-height: 44px; cursor: pointer; padding: 0; flex-shrink: 0; }
     button[aria-disabled="true"] { opacity: .5; cursor: wait; }
     a:focus-visible, button:focus-visible { outline: 2px solid var(--primary-color);
       outline-offset: -2px; }
@@ -87,16 +86,18 @@
       color: var(--primary-text-color); text-decoration: none; min-height: 44px; }
     a.row:hover { background: var(--secondary-background-color); }
     .content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-    .summary { display: block; line-height: 1.4; }
-    .date { display: block; margin-top: 5px; color: var(--secondary-text-color);
-      font-size: 12px; font-family: var(--code-font-family, ui-monospace, monospace); }
-    .status { color: var(--secondary-text-color); font-size: 12px; text-align: right; }
+    .summary { display: block; font-weight: 550; line-height: 1.4; }
+    .date { flex: 0 0 3em; text-align: center; font-size: 13px; line-height: 1.2;
+      color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+    .date strong { display: block; font-size: 18px; }
+    .status { display: block; margin-top: 2px; color: var(--secondary-text-color); font-size: 13px; }
+    .today { color: var(--primary-color); }
     .overdue { color: var(--error-color); }
     .completed { color: var(--success-color, var(--primary-color)); }
     .arrow { font-size: 22px; color: var(--secondary-text-color); }
     .message { margin: 0; padding: 12px 20px 20px; color: var(--secondary-text-color); }
     .footer { padding: 12px 20px 16px; color: var(--secondary-text-color); font-size: 12px; }
-    .footer a { margin-inline-start: 12px; color: inherit; }
+    .footer a { display: inline-flex; align-items: center; min-height: 44px; margin-inline-start: 12px; color: var(--primary-color); }
   `;
 
   class MaintenanceTaskList extends HTMLElement {
@@ -253,6 +254,8 @@
         const list = element("ul");
         const locale = this._hass?.locale?.language || navigator.language;
         const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" });
+        const month = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+        const day = new Intl.DateTimeFormat(locale, { day: "numeric", timeZone: "UTC" });
         for (const item of data.items) {
           const row = element("li");
           const link = data.can_open
@@ -264,14 +267,27 @@
           }
           const content = element("div", undefined, "content");
           content.append(element("span", item.summary, "summary"));
-          const due = item.due
-            ? `Due ${date.format(new Date(`${item.due}T12:00:00Z`))}`
-            : "No due date";
-          content.append(element("span", due, "date"));
           const status = itemStatus(item);
-          link.append(content, element("span", status,
-            `status${status === "Overdue" ? " overdue" : status === "Completed" ? " completed" : ""}`));
-          if (data.can_open) link.append(element("span", "›", "arrow"));
+          const tone = status === "Overdue" ? " overdue" : status === "Due today" ? " today"
+            : status === "Completed" ? " completed" : "";
+          if (item.due) {
+            const instant = new Date(`${item.due}T12:00:00Z`);
+            const time = element("time", month.format(instant), "date" + tone);
+            time.append(element("strong", day.format(instant)));
+            time.dateTime = item.due;
+            time.setAttribute("aria-label", `Due ${date.format(instant)}`);
+            link.append(time);
+          }
+          const detail = [status];
+          if (!item.due) detail.push("No due date");
+          else if (item.due.slice(0, 4) !== String(new Date().getFullYear())) detail.push(item.due.slice(0, 4));
+          content.append(element("span", detail.join(" · "), "status" + tone));
+          link.append(content);
+          if (data.can_open) {
+            const arrow = element("span", "›", "arrow");
+            arrow.setAttribute("aria-hidden", "true");
+            link.append(arrow);
+          }
           row.append(link);
           list.append(row);
         }
