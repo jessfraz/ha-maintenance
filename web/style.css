@@ -934,3 +934,50 @@ a.equipment-card {
 #clear-equipment-filters {
   margin-top: var(--space-4);
 }
+
+.kit-view-bar #maintenance-views { margin: 0; }
+@media (max-width: 1024px), (max-height: 500px) {
+  .items .item-card a[data-task-id] {
+    display: flex;
+    align-items: center;
+    min-height: var(--control-size);
+    margin-block: -8px;
+  }
+  .queue-heading { margin-bottom: 6px; }
+  .queue-heading h2 { font-size: 22px; }
+  .queue-filters.kit-counted-metrics { margin-bottom: 4px; }
+  #completion-metrics .kit-metric { font-size: 13px; }
+  .toolbar {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0 8px;
+  }
+  .toolbar label { margin: 0; }
+  .toolbar .task-view {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 48%;
+  }
+  .task-view select { flex: 1; min-width: 0; }
+  #list-status { margin-bottom: 6px; }
+}
+@media (max-width: 480px) {
+  .toolbar .task-view { max-width: 42%; }
+  .task-view span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+  }
+}
+@media (max-height: 500px) and (min-width: 500px) {
+  #summary .kit-status-filter {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding-block: 4px;
+  }
+}
