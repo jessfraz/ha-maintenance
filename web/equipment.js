@@ -146,7 +146,7 @@ async function normalizedPhoto(file) {
 }
 
 export function setupEquipment({
-  api, request, errorMessage, safeLink, taskLink, renderTasks,
+  api, request, errorMessage, safeLink, taskLink, renderTasks, taskSearch, catalogSearch, nextService,
   routeUrl, navigate, returnTo, dismissRoute, retryRoute,
   homeAssistantLink, homeAssistantName, homeAssistantOptions, loadRegistry,
 }) {
@@ -297,6 +297,10 @@ export function setupEquipment({
     byId("add").hidden = view !== "tasks" || !canBrowse;
     byId("add-equipment").hidden = view !== "equipment" || !canBrowse;
     byId("equipment-view").hidden = view !== "equipment";
+    if (taskSearch) {
+      taskSearch.button.hidden = view !== "tasks";
+      catalogSearch.button.hidden = view !== "equipment" || !canBrowse;
+    }
     nav.setActive(view);
     if (view !== active) {
       active = view;
@@ -416,7 +420,10 @@ export function setupEquipment({
     }
     displayedProducts = products;
     cards.push(...products.values());
-    cards.sort((a, b) => a.item.name.localeCompare(b.item.name)
+    // Put pictured equipment in the gallery. Text-only matches stay compact
+    // below it; never fill a catalog with identical "No photo" placeholders.
+    cards.sort((a, b) => Number(Boolean(b.item.photo_sha256)) - Number(Boolean(a.item.photo_sha256))
+      || a.item.name.localeCompare(b.item.name)
       || (a.item.model || "").localeCompare(b.item.model || "") || a.item.id.localeCompare(b.item.id));
     const nextCards = new Map();
     for (const { item, units, components } of cards) {
@@ -429,22 +436,32 @@ export function setupEquipment({
         ? metadata(item.name, productLocations(units), item.manufacturer, item.model, countLabel(units.length, "unit"), match,
           retiredCount ? `${retiredCount} retired` : null, archivedCount ? `${archivedCount} archived` : null)
         : [unitMetadata(item), match].filter(Boolean).join(" · ");
+      const service = nextService(units ?? [item]);
       const issue = (units ?? [item]).some((unit) => differingLocations.has(unit.id));
       const previous = renderedCards.get(key);
-      const link = previous?.link ?? equipmentLink("", selection(kind, item.id), "equipment-card kit-ledger-row");
+      const link = previous?.link ?? equipmentLink("", selection(kind, item.id), "equipment-card");
       const name = item.name;
       const sha = item.photo_sha256 ?? null;
-      const photo = previous && previous.sha === sha ? previous.photo
+      const photo = !sha ? null : previous?.sha === sha ? previous.photo
         : photoFrame(sha, units ? productPath(item.id) : equipmentPath(item.id), gridPhotos, "");
       if (!previous || previous.name !== name || previous.meta !== meta
-        || previous.issue !== issue || previous.photo !== photo) {
+        || previous.issue !== issue || previous.photo !== photo || previous.service !== service) {
         const copy = node("span", undefined, "equipment-card-copy");
         copy.append(node("span", name, "equipment-card-name"));
         if (meta) copy.append(node("span", meta, "equipment-card-meta"));
+        if (service) {
+          const date = node("span", service, "service-date");
+          date.id = `service-${kind}-${item.id}`;
+          copy.append(date);
+          link.setAttribute("aria-describedby", date.id);
+        } else link.removeAttribute("aria-describedby");
         if (issue) copy.append(locationWarning());
-        link.replaceChildren(photo, copy);
+        link.classList.toggle("without-photo", !photo);
+        link.replaceChildren(...(photo ? [photo, copy] : [copy]));
       }
-      nextCards.set(key, { link, photo, sha, name, meta, issue });
+      if (service) link.setAttribute("aria-label", [name, meta, issue && "Location differs"].filter(Boolean).join(", "));
+      else link.removeAttribute("aria-label");
+      nextCards.set(key, { link, photo, sha, name, meta, issue, service });
     }
     for (const [key, { link }] of renderedCards) {
       if (!nextCards.has(key)) link.remove();
@@ -462,9 +479,11 @@ export function setupEquipment({
     if (components) counts.push(countLabel(components, "component"));
     byId("equipment-status").textContent = cards.length ? counts.join(" · ") : "";
     const empty = byId("equipment-empty");
+    const filtered = Boolean(query) || filtering || byId("equipment-retired").checked || byId("equipment-archived").checked;
+    catalogSearch?.setActive(filtered);
+    byId("clear-catalog").hidden = !catalogSearch || !filtered || !cards.length;
     empty.hidden = cards.length > 0;
     if (!empty.hidden) {
-      const filtered = Boolean(query) || filtering || byId("equipment-retired").checked || byId("equipment-archived").checked;
       byId("equipment-empty-heading").textContent = !records.length ? "No equipment added yet"
         : filtered ? "No equipment matches these filters." : "No current equipment";
       const help = byId("equipment-empty-help");
@@ -641,13 +660,15 @@ export function setupEquipment({
     const links = byId("equipment-task-links");
     links.replaceChildren();
     if (!related.length) links.append(node("p", "No tasks linked.", "muted"));
-    for (const task of related) {
+    const next = task => task.archived || task.status === "completed" ? null : task.occurrence?.due;
+    for (const task of [...related].sort((a, b) => (next(a) ?? "9999").localeCompare(next(b) ?? "9999"))) {
       const entry = node("div", undefined, "equipment-linked-task");
       entry.append(taskLink(task.summary, task.id));
-      if (!task.archived && task.occurrence?.due)
+      if (next(task))
         entry.append(node("small", `Due ${displayDate.format(new Date(`${task.occurrence.due}T00:00:00`))}`));
       else if (task.last_completion?.completed_at)
         entry.append(node("small", `Last completed ${displayDate.format(new Date(task.last_completion.completed_at))}`));
+      if (task.archived) entry.append(node("small", "Archived"));
       links.append(entry);
     }
   }
@@ -907,6 +928,9 @@ export function setupEquipment({
   });
   const search = byId("equipment-search");
   search.addEventListener("input", renderCatalog);
+  search.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) catalogSearch?.setOpen(false);
+  });
   function clearSecondaryFilters() {
     for (const field of catalogFilters) byId(`equipment-${field}-filter`).value = "";
     for (const id of ["equipment-retired", "equipment-archived"]) byId(id).checked = false;
@@ -915,10 +939,16 @@ export function setupEquipment({
   const filterToolbar = createFilterToolbar(byId("equipment-filters"), {
     clear: byId("reset-equipment-filters"), onClear: clearSecondaryFilters,
   });
+  byId("clear-catalog").addEventListener("click", () => {
+    search.value = "";
+    clearSecondaryFilters();
+    catalogSearch.button.focus({preventScroll: true});
+  });
   byId("clear-equipment-filters").addEventListener("click", () => {
     search.value = "";
     clearSecondaryFilters();
-    search.focus();
+    if (catalogSearch) catalogSearch.setOpen(true);
+    else search.focus();
   });
   for (const field of catalogFilters)
     byId(`equipment-${field}-filter`).addEventListener("change", renderCatalog);
@@ -956,7 +986,8 @@ export function setupEquipment({
   return {
     connect(admin) {
       canBrowse = admin;
-      views.hidden = !admin;
+      views.hidden = !admin && !taskSearch;
+      views.querySelectorAll("a")[1].hidden = !admin;
     },
     clearTask,
     setManufacturerOptions(values) {

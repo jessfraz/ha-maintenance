@@ -1,5 +1,7 @@
 """The shipped app restores routes in a standalone browser and in HA's panel."""
 
+from datetime import UTC, datetime, timedelta
+
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from playwright.async_api import FrameLocator, Page, Route, async_playwright, expect
@@ -265,6 +267,12 @@ async def test_home_assistant_panel_owns_the_visible_route(
             await expect(equipment_tab).to_have_attribute("href", equipment)
             task = frame.get_by_role("link", name="Clean the filter", exact=True)
             await expect(task).to_have_attribute("href", f"{base}/items/{TASK}")
+            search = frame.get_by_role("searchbox", name="Search maintenance items")
+            await expect(search).to_be_hidden()
+            await frame.get_by_role("button", name="Search and filter tasks").click()
+            await expect(search).to_be_focused()
+            await search.press("Escape")
+            await expect(search).to_be_hidden()
             await equipment_tab.click()
             await expect(page).to_have_url(equipment)
             housing = frame.get_by_role("link", name="Filter housing")
@@ -342,6 +350,8 @@ async def test_catalog_equipment_links_to_its_bookmark(
             await connect(page, rust_backend)
             card = page.get_by_role("link", name="Filter housing", exact=True)
             await expect(card).to_have_attribute("href", route, timeout=3500)
+            await expect(card).to_contain_text("Due ")
+            await expect(card.locator("img")).to_have_count(0)
             await card.click()
             await expect(page).to_have_url(route)
             await expect(
@@ -390,7 +400,8 @@ async def test_long_equipment_dialog_keeps_close_visible(
 async def test_task_queue_links_restore_the_search_and_return_focus(
     hass: HomeAssistant, rust_backend: RustBackend, browser_page: Page
 ) -> None:
-    await seed(hass, rust_backend)
+    due = (datetime.now(UTC).date() + timedelta(days=8)).isoformat()
+    await seed(hass, rust_backend, task_details={"due": due})
     page = browser_page
     await page.goto(rust_backend.origin)
     await connect(page, rust_backend)
@@ -399,9 +410,9 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     filtered = f"{rust_backend.origin}/#tasks/active/q=filter"
     await expect(page).to_have_url(filtered)
     task = page.get_by_role("link", name="Clean the filter")
-    lead = page.locator("#list .kit-lead")
-    await expect(lead).to_have_count(1)
-    await expect(lead.get_by_role("link", name="Clean the filter")).to_be_visible()
+    await expect(page.locator("#list h2")).to_have_text(["Coming up"])
+    await expect(task.locator("time")).to_have_attribute("datetime", due)
+    await expect(task).to_contain_text("Example filter")
     await task.click()
     await expect(page).to_have_url(f"{filtered}/items/{TASK}")
     await page.reload()
@@ -417,7 +428,7 @@ async def test_task_queue_links_restore_the_search_and_return_focus(
     await view.select_option("archived")
     await expect(view).to_have_value("archived")
     await expect(page).to_have_url(f"{rust_backend.origin}/#tasks/archived/q=filter")
-    await expect(lead).to_have_count(0)
+    await expect(task).to_have_count(0)
     await page.go_back()
     await expect(task).to_be_visible()
     await expect(page).to_have_url(filtered)
@@ -513,7 +524,9 @@ async def test_recurring_completions_count_events_but_history_lists_tasks_once(
     view = page.get_by_role("combobox", name="View", exact=True)
     await view.select_option("history")
     await expect(task).to_be_visible()
-    await expect(page.locator("#list time")).to_contain_text("Due ")
+    await expect(task).to_contain_text("Last completed")
+    await expect(task).to_contain_text("Due ")
+    await expect(page.locator("#list h2")).to_have_text(["Latest completions"])
     await expect(page.locator("#list-status")).to_have_text(
         "1 task · most recent completion first"
     )

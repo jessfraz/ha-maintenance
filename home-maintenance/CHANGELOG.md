@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.13
+
+- Group jobs by urgency with the work and location up front. Give equipment
+  photos, service history and completion forms their own layouts.
+
 ## 0.13.12
 
 - Keep task search and the view picker together. Fit the first task below the

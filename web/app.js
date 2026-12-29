@@ -1,7 +1,7 @@
 "use strict";
 
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
-import { createAppNavigation, createMetricGroup, createSearchPicker, createStatusBadge, createStatusFilterGroup, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createAppNavigation, createMetricGroup, createSearchPicker, createSearchToggle, setButtonIcon, createStatusBadge, createStatusFilterGroup, dismissOnBackdrop, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 import { setupEquipment, referenceKey } from "./equipment.js?v=__HA_APP_ASSET_ID__";
 
 const byId = (id) => document.getElementById(id);
@@ -14,6 +14,7 @@ let isOwner = false;
 let canManageInstructions = false;
 let defaultedDue = false;
 let items = [];
+let scheduled = new Map();
 let selected = null;
 let editing = null;
 let listGeneration = 0;
@@ -132,12 +133,16 @@ function guarded(action, errorTarget = null) {
 }
 
 function today(timeZone) {
+  return civilDay(new Date(), timeZone);
+}
+
+function civilDay(instant, timeZone) {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(new Date());
+  }).formatToParts(instant);
   const part = (type) => parts.find((value) => value.type === type).value;
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
@@ -176,7 +181,7 @@ function itemPending(item) {
     deletionRequests.has(item.id);
 }
 
-function dueInfo(item) {
+function dueInfo(item, currentDay) {
   if (item.schedule.kind === "instruction")
     return { label: "Standing instruction", tone: "neutral", days: null };
   const due = item.occurrence.due;
@@ -185,7 +190,7 @@ function dueInfo(item) {
   if (!due) return { label: "No due date", tone: "neutral", days: null };
   const days = Math.round(
     (Date.parse(`${due}T12:00:00Z`) -
-      Date.parse(`${today(item.timezone)}T12:00:00Z`)) /
+      Date.parse(`${currentDay ?? today(item.timezone)}T12:00:00Z`)) /
       86400000,
   );
   if (days < 0)
@@ -226,8 +231,10 @@ const taskViews = [
   { id: "active", label: "Active", tone: "info" },
   { id: "overdue", label: "Overdue", tone: "danger" },
   { id: "due_soon", label: "Due in 14 days", tone: "warning" },
+  { id: "today", label: "Due today" },
+  { id: "upcoming", label: "Upcoming" },
   { id: "completed", label: "Completed", tone: "success" },
-  { id: "history", label: "With completion history", tone: "neutral" },
+  { id: "history", label: "History", tone: "neutral" },
   { id: "archived", label: "Archived", tone: "neutral" },
 ];
 let queueFilter = "active";
@@ -303,6 +310,7 @@ const navigation = createAppNavigation({
   onHostChange: () => {
     byId("home").href = routeUrl(taskList).href;
     equipment.updateLinks();
+    navigation.refreshLinks(byId("history-link").parentElement);
     if (connected) renderList();
   },
 });
@@ -499,8 +507,31 @@ function itemPlace(item) {
   return [...new Set([item.location, item.group].filter(Boolean))].join(" / ");
 }
 
+navigation.bindLink(byId("history-link"), () => ({view: "tasks", filter: "history"}));
+const compact = shell.header.classList.contains("kit-view-bar");
+const taskSearch = compact ? createSearchToggle(byId("task-tools"), byId("query"), "Search and filter tasks") : null;
+const catalogSearch = compact ? createSearchToggle(byId("equipment-tools"), byId("equipment-search"), "Search and filter equipment") : null;
+if (compact) {
+  setButtonIcon(byId("add"), "add", "Add task");
+  setButtonIcon(byId("add-equipment"), "add", "Add equipment");
+  setButtonIcon(byId("refresh"), "refresh", "Refresh maintenance");
+  byId("task-tools").append(byId("refresh"));
+  byId("queue-title").classList.add("sr-only");
+  byId("equipment-title").classList.add("sr-only");
+  taskSearch.button.hidden = catalogSearch.button.hidden = true;
+  byId("add").before(taskSearch.button, catalogSearch.button);
+}
+byId("clear-tasks").addEventListener("click", () => {
+  void navigate(taskList);
+  (taskSearch?.button ?? byId("query")).focus({preventScroll: true});
+});
+byId("query").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.isComposing) taskSearch?.setOpen(false);
+});
+
 function selectView(filter) {
   notice("");
+  taskSearch?.setOpen(false);
   void navigate({ ...taskRoute(), filter });
 }
 const queueMetrics = createStatusFilterGroup(byId("summary"), {
@@ -516,6 +547,14 @@ function renderSummary() {
   if (!latestSummary) return;
   queueMetrics.update(taskViews.slice(0, 3).map(view => ({...view, count: latestSummary[view.id]})), queueFilter);
   taskView.value = queueFilter;
+  const scoped = queueFilter !== "active" || Boolean(queueQuery.trim());
+  taskSearch?.setActive(scoped);
+  const clear = byId("clear-tasks");
+  const criteria = [queueFilter !== "active" && taskView.selectedOptions[0].label, queueQuery.trim() && `“${queueQuery.trim()}”`].filter(Boolean);
+  clear.hidden = !scoped;
+  clear.textContent = criteria.join(" · ") + " ×";
+  clear.setAttribute("aria-label", "Clear filters: " + criteria.join(", "));
+  byId("history-link").hidden = queueFilter === "history";
   const completed = latestSummary.completed;
   completionMetric.update([{
     id: "events", label: completed === 1 ? "Completion recorded" : "Completions recorded", value: completed,
@@ -526,12 +565,17 @@ function renderList() {
   const query = queueQuery.trim().toLocaleLowerCase();
   const view = queueFilter;
   renderSummary();
+  const dates = new Map();
+  function dayFor(item) {
+    if (!dates.has(item.timezone)) dates.set(item.timezone, today(item.timezone));
+    return dates.get(item.timezone);
+  }
   const visible = items
     .filter((item) => {
       const matches = [item.name, item.summary, item.location, item.group]
         .filter(Boolean)
         .some((value) => value.toLocaleLowerCase().includes(query));
-      const days = dueInfo(item).days;
+      const days = dueInfo(item, dayFor(item)).days;
       if (view === "history") return matches && item.last_completion !== null;
       return (
         matches &&
@@ -541,12 +585,14 @@ function renderList() {
           (view === "completed"
             ? item.status === "completed"
             : item.status === "needs_action")) &&
+        (view !== "today" || days === 0) &&
+        (view !== "upcoming" || (days !== null && days > 0)) &&
         (view !== "overdue" || (days !== null && days < 0)) &&
         (view !== "due_soon" || (days !== null && days >= 0 && days <= 14))
       );
     })
     .sort((left, right) => {
-      if (view === "history") {
+      if (view === "history" || view === "completed") {
         const leftTime = left.last_completion?.completed_at;
         const rightTime = right.last_completion?.completed_at;
         const order = leftTime && rightTime
@@ -566,17 +612,21 @@ function renderList() {
   byId("queue-title").textContent = {
     active: "Task queue",
     overdue: "Overdue",
+    today: "Due today",
+    upcoming: "Upcoming",
     due_soon: "Due in 14 days",
     completed: "Completed",
     history: "Tasks with completion history",
     archived: "Archived",
   }[view];
   byId("list-status").textContent =
-    `${visible.length} ${visible.length === 1 ? "task" : "tasks"}${query ? ` matching “${byId("query").value.trim()}”` : ""} · ${view === "history" ? "most recent completion first" : "earliest due first"}`;
+    `${visible.length} ${visible.length === 1 ? "task" : "tasks"}${query ? ` matching “${byId("query").value.trim()}”` : ""} · ${["history", "completed"].includes(view) ? "most recent completion first" : "earliest due first"}`;
   if (!visible.length) {
     const empty = element("div", undefined, "empty-state");
     const title = query
       ? "No matching tasks"
+      : view === "today" ? "Nothing due today"
+      : view === "upcoming" ? "No upcoming tasks"
       : view === "overdue"
         ? "Nothing overdue"
         : view === "due_soon"
@@ -596,9 +646,24 @@ function renderList() {
     empty.append(element("h2", title), element("p", copy));
     root.append(empty);
   }
-  const nextTask = visible.find(item => item.status === "needs_action" && !item.archived && item.occurrence.due);
+  const recent = view === "completed" || view === "history";
+  const sections = new Map([
+    ["overdue", "Overdue"], ["today", "Today"], ["upcoming", "Coming up"],
+    ["unscheduled", "No due date"], ["completed", "Completed"],
+    ["history", "Latest completions"], ["archived", "Archived"],
+  ].map(([id, label]) => [id, { label, rows: [] }]));
   for (const item of visible) {
-    root.append(itemCard(item, item === nextTask && view !== "history"));
+    const info = dueInfo(item, dayFor(item));
+    const {days} = info;
+    const section = recent || view === "archived" ? view : days === null ? "unscheduled"
+      : days < 0 ? "overdue" : days === 0 ? "today" : "upcoming";
+    sections.get(section).rows.push(itemCard(item, section, info, dayFor(item)));
+  }
+  for (const [id, {label, rows}] of sections) {
+    if (!rows.length) continue;
+    const heading = element("h2", label, "kit-group-heading");
+    heading.id = `agenda-${id}`;
+    root.append(heading, ...rows);
   }
   const instructions = items
     .filter((item) =>
@@ -624,56 +689,89 @@ function taskLink(label, id) {
   return navigation.bindLink(element("a", label), () => taskRoute(id));
 }
 
-function itemCard(item, lead = false) {
+function taskTitle(item) {
+  // A generic service label is not enough to identify the work across rooms.
+  const generic = /^(?:(?:annual|monthly|weekly|regular|routine|scheduled) )?(?:maintenance|inspection|service)$/i;
+  return item.name && generic.test(item.summary.trim()) ? item.name : item.summary;
+}
+
+const monthStamp = new Intl.DateTimeFormat(undefined, { month: "short", timeZone: "UTC" });
+const dayStamp = new Intl.DateTimeFormat(undefined, { day: "numeric", timeZone: "UTC" });
+
+function dateStamp(day, currentDay) {
+  const date = new Date(`${day}T12:00:00Z`);
+  const time = element("time", undefined, "agenda-date");
+  time.dateTime = day;
+  time.setAttribute("aria-label", dateLabel(day));
+  time.append(element("span", monthStamp.format(date)), element("strong", dayStamp.format(date)));
+  if (currentDay && day.slice(0, 4) !== currentDay.slice(0, 4))
+    time.append(element("span", day.slice(0, 4)));
+  return time;
+}
+
+function itemCard(item, section, info, currentDay) {
   const instruction = item.schedule.kind === "instruction";
-  const history = queueFilter === "history";
-  const card = element(
-    "article",
-    undefined,
-    `kit-record-row kit-status-row item-card${item.archived ? " archived" : ""}${instruction ? " instruction-card" : ""}`,
-  );
-  if (!instruction) card.classList.add(lead ? "kit-lead" : "kit-ledger-row");
-  const content = element("div", undefined, "kit-row-copy");
-  const place = itemPlace(item);
-  const link = taskLink(item.summary, item.id);
-  if (lead) link.classList.add("kit-lead-title");
+  const recent = section === "history" || section === "completed";
+  const title = taskTitle(item);
+  const link = taskLink("", item.id);
+  link.className = "item-card kit-ledger-row";
   link.dataset.taskId = item.id;
-  content.append(link);
-  const metadata = [...new Set([item.name, place].filter(value => value && value !== item.summary))].join(" · ");
-  if (metadata) content.append(element("div", metadata, "item-name"));
-  if (!instruction) content.append(
-    element(
-      "div",
-      [
-        history
-          ? item.last_completion.completed_at
-            ? `Last completed ${timestampLabel(item.last_completion.completed_at)}`
-            : "Completion date unknown"
-          : cadence(item.schedule),
-        !history && item.occurrence.checklist.length
-          ? checklistProgress(item.occurrence.checklist)
-          : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      "item-meta",
-    ),
-  );
-  if (instruction && item.description)
-    content.append(element("p", item.description, "task-description"));
-  const due = element("div", undefined, "kit-row-status item-due");
-  const info = dueInfo(item);
-  const tone = item.archived ? "neutral" : info.tone;
-  card.dataset.tone = tone;
-  due.append(createStatusBadge(item.archived ? "Archived" : info.label, tone));
-  if (item.occurrence.due) {
-    const date = dateLabel(item.occurrence.due);
-    const time = element("time", history || item.status === "completed" ? `Due ${date}` : date);
-    time.dateTime = item.occurrence.due;
-    due.append(time);
+  link.dataset.section = section ?? "instruction";
+  const due = item.occurrence.due;
+  const completed = recent && item.last_completion?.completed_at;
+  let stamp = due;
+  if (recent) {
+    // Completion is an instant; display the day in the task's timezone.
+    stamp = completed ? civilDay(new Date(completed), item.timezone) : null;
   }
-  card.append(content, due);
-  return card;
+  if (stamp) link.append(dateStamp(stamp, currentDay));
+  const copy = element("span", undefined, "agenda-copy");
+  const heading = element("span", title, "agenda-title");
+  heading.id = "task-title-" + item.id;
+  link.setAttribute("aria-labelledby", heading.id);
+  copy.append(heading);
+  const subtitle = title === item.name ? item.summary : item.name;
+  const redundant = subtitle && title.toLocaleLowerCase().includes(subtitle.toLocaleLowerCase());
+  const secondary = [...new Set([itemPlace(item), !redundant && subtitle]
+    .filter(value => value && value !== title))];
+  if (secondary.length) copy.append(element("span", secondary.join(" · "), "item-name"));
+  const notes = [];
+  if (recent) {
+    const time = completed && new Date(completed).toLocaleTimeString(undefined, {
+      timeStyle: "short", timeZone: item.timezone,
+    });
+    notes.push(time ? `Last completed at ${time}` : "Completion date unknown");
+    if (item.archived) notes.push("Archived");
+    else if (item.status === "needs_action" && due) notes.push(`Due ${dateLabel(due)}`);
+  } else if (!instruction) {
+    if (section === "overdue") notes.push(info.label);
+    if (item.occurrence.checklist.length) notes.push(checklistProgress(item.occurrence.checklist));
+  }
+  for (const note of notes) copy.append(element("span", note, "item-meta"));
+  if (instruction && item.description) copy.append(element("span", item.description, "task-description"));
+  const descriptors = [];
+  if (section) descriptors.push(`agenda-${section}`);
+  for (const [index, node] of [...link.children, ...copy.children].entries()) {
+    if (node === heading) continue;
+    node.id = `task-${item.id}-${index}`;
+    descriptors.push(node.id);
+  }
+  if (descriptors.length) link.setAttribute("aria-describedby", descriptors.join(" "));
+  link.append(copy);
+  return link;
+}
+
+// Resolve dates from the queue already loaded for this session. Do not fan
+// out one request per machine or infer service from an unlinked task.
+function nextService(units) {
+  let date;
+  for (const unit of units) {
+    for (const id of unit.item_ids ?? []) {
+      const due = scheduled.get(id);
+      if (due && (!date || due < date)) date = due;
+    }
+  }
+  return date ? `Due ${dateLabel(date)}` : "";
 }
 
 async function load() {
@@ -718,6 +816,12 @@ async function load() {
       if (!previous || item.revision > previous.revision) latest.set(item.id, item);
     }
     items = [...latest.values()];
+    if (view !== "archived") {
+      scheduled = new Map(items.filter(item => !item.archived && item.status === "needs_action"
+        && item.occurrence.due).map(item => [item.id, item.occurrence.due]));
+    } else {
+      for (const item of items) scheduled.delete(item.id);
+    }
     renderSystem(system);
     latestSummary = summary;
     renderList();
@@ -869,11 +973,13 @@ function renderDetail() {
   const instruction = item.schedule.kind === "instruction";
   byId("history-title").closest("section").hidden =
     instruction && item.last_completion === null;
-  byId("detail-title").textContent = item.summary;
+  const title = taskTitle(item);
+  byId("detail-title").textContent = title;
   byId("detail-location").textContent = itemPlace(item);
   const root = byId("detail-content");
   root.replaceChildren();
-  if (item.name !== item.summary) root.append(element("p", item.name, "detail-item-name"));
+  const subtitle = item.name === title ? item.summary : item.name;
+  if (subtitle && !title.toLocaleLowerCase().includes(subtitle.toLocaleLowerCase())) root.append(element("p", subtitle, "detail-item-name"));
   if (item.description)
     root.append(element("p", item.description, "task-description"));
   if (instruction) {
@@ -891,7 +997,7 @@ function renderDetail() {
       time.dateTime = item.occurrence.due;
       date.append(" · ", time, ` · ${item.timezone}`);
     }
-    due.append(element("dt", item.archived ? "Archived" : "Next due"), date);
+    due.append(element("dt", item.archived ? "Archived" : item.status === "completed" ? "Status" : "Next due"), date);
     const interval = element("div");
     interval.append(element("dt", "Schedule"), element("dd", cadence(item.schedule)));
     timing.append(due, interval);
@@ -1038,7 +1144,10 @@ async function openDetail(id) {
   byId("events-status").textContent = "Loading history…";
   renderDetail();
   if (isOwner) void equipment.taskEquipment(id);
-  if (!byId("detail").open) byId("detail").showModal();
+  if (!byId("detail").open) {
+    byId("detail").showModal();
+    byId("detail-body").scrollTop = 0;
+  }
   void loadHomeAssistantRegistry();
   if (item.schedule.kind !== "instruction" || item.last_completion !== null)
     await loadEvents(generation);
@@ -1786,7 +1895,7 @@ async function connect() {
 
 const equipment = setupEquipment({
   api, request, errorMessage, safeLink,
-  taskLink,
+  taskLink, taskSearch, catalogSearch, nextService,
   routeUrl, navigate, returnTo, dismissRoute,
   retryRoute: () => showRoute(activeRoute, undefined, true),
   renderTasks: renderList,
