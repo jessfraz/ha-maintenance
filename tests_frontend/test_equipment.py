@@ -235,8 +235,14 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await expect(legacy.locator(".equipment-card-meta")).to_have_text("Storage")
             await verify_layout(page, tmp_path, "equipment-mobile")
 
-            await page.get_by_text("Filters", exact=True).click()
+            original_size = page.viewport_size
+            assert original_size
             manufacturer = page.get_by_role("combobox", name="Manufacturer", exact=True)
+            await page.set_viewport_size({"width": 669, "height": 867})
+            await expect(manufacturer).to_be_visible()
+            await page.set_viewport_size(original_size)
+            await expect(manufacturer).to_be_hidden()
+            await page.get_by_text("Filters", exact=True).click()
             location = page.get_by_role("combobox", name="Location", exact=True)
             category = page.get_by_role("combobox", name="Category", exact=True)
             search = page.get_by_role("searchbox", name="Search", exact=True)
@@ -247,6 +253,13 @@ async def test_catalog_filters_resolve_home_assistant_locations_and_browse_parts
             await expect(page.locator("#equipment-status")).to_have_text(
                 "1 item · 1 unit · 1 component"
             )
+            await expect(card).to_contain_text("1 matching component")
+            await search.focus()
+            await page.set_viewport_size({"width": 951, "height": 585})
+            await expect(search).to_be_focused()
+            await page.set_viewport_size(original_size)
+            await expect(search).to_have_value("receipt")
+            await expect(location).to_be_visible()
             await expect(card).to_contain_text("1 matching component")
             await search.fill("label")
             await expect(

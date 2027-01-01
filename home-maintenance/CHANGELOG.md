@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.14
+
+- Unfold the equipment catalog to see filters without resetting the search,
+  location or selection.
+
 ## 0.13.13
 
 - Group jobs by urgency with the work and location up front. Give equipment
